@@ -51,6 +51,7 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
     private var bleScanning = false
     private var running = false
     private var classicReceiverRegistered = false
+    private var lastError: String? = null
 
     private val bleCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -59,6 +60,11 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
 
         override fun onBatchScanResults(results: MutableList<ScanResult>) {
             results.forEach(::recordBle)
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            bleScanning = false
+            lastError = "scan failed ($errorCode)"
         }
     }
 
@@ -87,10 +93,47 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
         if (!adapter.isEnabled) return
 
         running = true
+        lastError = null
         registerClassicReceiver()
         refreshBondedDevices(adapter)
         startBle(adapter)
         ensureClassicDiscovery()
+    }
+
+    // One plain sentence for the screen: why no Bluetooth may be showing.
+    fun liveStatus(): String {
+        val adapter = bluetoothManager?.adapter
+        return when {
+            adapter == null -> "no Bluetooth hardware"
+            !adapter.isEnabled -> "Bluetooth off"
+            !hasPermission() -> "permission unavailable"
+            lastError != null -> lastError ?: ""
+            else -> ""
+        }
+    }
+
+    private fun safeName(device: BluetoothDevice): String {
+        return try {
+            device.name ?: "Bluetooth"
+        } catch (_: SecurityException) {
+            "Bluetooth"
+        }
+    }
+
+    private fun safeAddress(device: BluetoothDevice): String? {
+        return try {
+            device.address?.lowercase()
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
+    private fun safeClass(device: BluetoothDevice): BluetoothClass? {
+        return try {
+            device.bluetoothClass
+        } catch (_: SecurityException) {
+            null
+        }
     }
 
     fun stop() {
@@ -113,6 +156,10 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
 
     fun frame(): JSONArray {
         val adapter = bluetoothManager?.adapter
+        // Bluetooth may be switched on after the app started; try again here.
+        if (!running && adapter != null && adapter.isEnabled && hasPermission()) {
+            start()
+        }
         if (running && adapter != null) {
             refreshBondedDevices(adapter)
             startBle(adapter)
@@ -174,6 +221,9 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
             })
         }
 
+        // One plain note for the screen, so a silent zero can explain itself.
+        output.put(JSONObject().put("__status", liveStatus()))
+
         return output
     }
 
@@ -204,7 +254,9 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
         try {
             scanner.startScan(null, settings, bleCallback)
             bleScanning = true
+            lastError = null
         } catch (_: SecurityException) {
+            lastError = "permission unavailable"
         }
     }
 
@@ -235,12 +287,12 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
         try {
             bondedAddresses.clear()
             adapter.bondedDevices.orEmpty().forEach { device ->
-                val name = device.name ?: "Bluetooth"
+                val name = safeName(device)
                 if (isAutomotive(device, name)) return@forEach
-                val address = device.address?.lowercase() ?: return@forEach
+                val address = safeAddress(device) ?: return@forEach
                 bondedAddresses.add(address)
                 val previous = latest[address]
-                val bluetoothClass = device.bluetoothClass
+                val bluetoothClass = safeClass(device)
                 latest[address] = Observation(
                     address = address,
                     name = name,
@@ -271,9 +323,9 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
         try {
             val device = result.device ?: return
             val scanRecord = result.scanRecord
-            val name = scanRecord?.deviceName ?: device.name ?: "Bluetooth"
+            val name = scanRecord?.deviceName ?: safeName(device)
             if (isAutomotive(device, name)) return
-            val address = device.address?.lowercase() ?: return
+            val address = safeAddress(device) ?: return
             val manufacturerData = LinkedHashMap<Int, String>()
             scanRecord?.manufacturerSpecificData?.let { values ->
                 for (index in 0 until values.size()) {
@@ -285,7 +337,7 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
             scanRecord?.serviceData?.forEach { (uuid, bytes) ->
                 serviceData[uuid.toString()] = bytes?.toHex().orEmpty()
             }
-            val bluetoothClass = device.bluetoothClass
+            val bluetoothClass = safeClass(device)
             latest[address] = Observation(
                 address = address,
                 name = name,
@@ -320,9 +372,9 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
                 intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
             } ?: return
 
-            val name = device.name ?: "Bluetooth"
+            val name = safeName(device)
             if (isAutomotive(device, name)) return
-            val address = device.address?.lowercase() ?: return
+            val address = safeAddress(device) ?: return
             val rssi = if (intent.hasExtra(BluetoothDevice.EXTRA_RSSI)) {
                 intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE)
                     .takeIf { it != Short.MIN_VALUE }
@@ -331,7 +383,7 @@ class BluetoothScanner(private val context: Context, private val observerPose: (
                 null
             }
             val previous = latest[address]
-            val bluetoothClass = device.bluetoothClass
+            val bluetoothClass = safeClass(device)
 
             latest[address] = Observation(
                 address = address,
