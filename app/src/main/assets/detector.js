@@ -122,7 +122,8 @@
   const state = {
     view: 'map',
     filters: { wifi: true, bt: true },
-    items: new Map()
+    items: new Map(),
+    notes: new Map()
   };
 
   function finite(value) {
@@ -236,6 +237,10 @@
     const rows = Array.isArray(value) ? value : [];
     rows.forEach(item => {
       if (!item) return;
+      if (Object.prototype.hasOwnProperty.call(item, '__status')) {
+        state.notes.set('bluetooth', text(item.__status));
+        return;
+      }
       const id = text(item.address);
       if (!id) return;
       const key = 'bt:' + id;
@@ -266,7 +271,8 @@
   const tricorder = window.Tricorder || (window.Tricorder = {});
   const previous = {
     onWifiScan: tricorder.onWifiScan,
-    onBluetoothScan: tricorder.onBluetoothScan
+    onBluetoothScan: tricorder.onBluetoothScan,
+    onSensorAvailability: tricorder.onSensorAvailability
   };
 
   tricorder.onWifiScan = function () {
@@ -277,6 +283,16 @@
   tricorder.onBluetoothScan = function () {
     if (typeof previous.onBluetoothScan === 'function') previous.onBluetoothScan.apply(this, arguments);
     detectBluetooth(arguments[0]);
+  };
+
+  // Native side explains when a radio gives nothing: off, no permission, scan failed.
+  tricorder.onSensorAvailability = function () {
+    if (typeof previous.onSensorAvailability === 'function') {
+      previous.onSensorAvailability.apply(this, arguments);
+    }
+    const sensor = text(arguments[0]);
+    if (!sensor) return;
+    state.notes.set(sensor, text(arguments[1]));
   };
 
   function prune() {
@@ -310,14 +326,20 @@
       .sort((a, b) => (b.rssi == null ? -999 : b.rssi) - (a.rssi == null ? -999 : a.rssi));
 
     const totals = counts();
-    if (summary) summary.textContent = `${totals.wifi} Wi-Fi · ${totals.bt} Bluetooth`;
+    const btNote = totals.bt === 0 ? text(state.notes.get('bluetooth')) : '';
+    if (summary) {
+      summary.textContent = `${totals.wifi} Wi-Fi · ${totals.bt} Bluetooth` +
+        (btNote ? ` · Bluetooth ${btNote}` : '');
+    }
 
     list.textContent = '';
 
     if (!shown.length) {
       const empty = document.createElement('div');
       empty.className = 'detEmpty';
-      empty.textContent = 'Nothing detected yet. Wi-Fi and Bluetooth scan while this view is open.';
+      empty.textContent = totals.bt === 0 && btNote
+        ? `Nothing detected yet. Bluetooth ${btNote}.`
+        : 'Nothing detected yet. Wi-Fi and Bluetooth scan while this view is open.';
       list.append(empty);
       return;
     }
