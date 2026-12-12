@@ -302,6 +302,13 @@
     });
   }
 
+  // Native notes read either "Bluetooth off" or "permission unavailable".
+  function bluetoothNote() {
+    const note = text(state.notes.get('bluetooth'));
+    if (!note) return '';
+    return /^bluetooth/i.test(note) ? note : `Bluetooth ${note}`;
+  }
+
   function counts() {
     let wifi = 0;
     let bt = 0;
@@ -326,10 +333,10 @@
       .sort((a, b) => (b.rssi == null ? -999 : b.rssi) - (a.rssi == null ? -999 : a.rssi));
 
     const totals = counts();
-    const btNote = totals.bt === 0 ? text(state.notes.get('bluetooth')) : '';
+    const btNote = totals.bt === 0 ? bluetoothNote() : '';
     if (summary) {
       summary.textContent = `${totals.wifi} Wi-Fi · ${totals.bt} Bluetooth` +
-        (btNote ? ` · Bluetooth ${btNote}` : '');
+        (btNote ? ` · ${btNote}` : '');
     }
 
     list.textContent = '';
@@ -338,7 +345,7 @@
       const empty = document.createElement('div');
       empty.className = 'detEmpty';
       empty.textContent = totals.bt === 0 && btNote
-        ? `Nothing detected yet. Bluetooth ${btNote}.`
+        ? `Nothing detected yet. ${btNote}.`
         : 'Nothing detected yet. Wi-Fi and Bluetooth scan while this view is open.';
       list.append(empty);
       return;
