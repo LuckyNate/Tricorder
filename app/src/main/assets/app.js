@@ -449,8 +449,15 @@
       syncChaseCamera();
     });
 
+    let mapErrorCount = 0;
     map.on('error', event => {
-      if (event && event.error && !hasLocation) fail(event.error);
+      if (!event || !event.error) return;
+      mapErrorCount += 1;
+      if (!hasLocation) {
+        fail(event.error);
+      } else if (mapErrorCount === 3) {
+        showNotice('Map tiles are not loading — check the internet connection');
+      }
     });
   } catch (error) {
     fail(error);
