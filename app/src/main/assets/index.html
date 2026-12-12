@@ -7,6 +7,8 @@
   <title>Tricorder</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^5.12.0/dist/maplibre-gl.css">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="radar.css">
+  <link rel="stylesheet" href="detector.css">
 </head>
 <body>
   <main id="app">
@@ -18,9 +20,32 @@
       <div id="liveTelemetry" style="margin-top:4px;opacity:.9;white-space:pre-line"></div>
     </div>
   </main>
+  <div id="viewBar" role="tablist" aria-label="View">
+    <button type="button" data-view="map">Map</button>
+    <button type="button" data-view="radar">Radar</button>
+    <button type="button" data-view="detector">Detector</button>
+  </div>
+  <div id="detector" hidden>
+    <div id="detectorTop">
+      <div id="detectorFilters"></div>
+      <div id="detectorCount"></div>
+    </div>
+    <div id="detectorList"></div>
+  </div>
+  <div id="radar" hidden>
+    <div id="radarTop"></div>
+    <div id="radarStage">
+      <svg id="radarSvg" role="img" aria-label="Radar"></svg>
+      <div id="radarEmpty">Waiting for your position</div>
+    </div>
+    <div id="radarList"></div>
+    <div id="radarLegend">North up. Rings show distance from you.</div>
+  </div>
   <script src="https://unpkg.com/maplibre-gl@^5.12.0/dist/maplibre-gl.js"></script>
   <script src="https://unpkg.com/three@0.159.0/build/three.min.js"></script>
   <script src="app.js"></script>
   <script src="live-telemetry.js"></script>
+  <script src="radar.js"></script>
+  <script src="detector.js"></script>
 </body>
 </html>
