@@ -373,6 +373,10 @@
     if (radar) radar.hidden = name !== 'radar';
     if (detector) detector.hidden = name !== 'detector';
 
+    // The long sensor text list belongs to the map screen only.
+    const hud = document.getElementById('hud');
+    if (hud) hud.classList.toggle('hudQuiet', name !== 'map');
+
     const bar = document.getElementById('viewBar');
     if (bar) {
       Array.from(bar.children).forEach(button => {
