@@ -120,7 +120,7 @@
   const TARGET_TTL_MS = 60000;
 
   const state = {
-    view: 'detector',
+    view: 'map',
     filters: { wifi: true, bt: true },
     items: new Map()
   };
@@ -423,7 +423,7 @@
     if (!panel || !bar) return;
 
     buildControls(document);
-    showView('detector');
+    showView('map');
 
     let lastRender = 0;
     const tick = () => {
