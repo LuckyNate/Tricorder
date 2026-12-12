@@ -548,6 +548,8 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
                     put("ssid", result.SSID ?: "")
                     put("rssi", result.level)
                     put("frequency", result.frequency)
+                    put("capabilities", result.capabilities ?: "")
+                    put("channelWidth", result.channelWidth)
                     put("timestamp", result.timestamp / 1000L)
                     put("ageMs", ((SystemClock.elapsedRealtimeNanos() - sampleTimeNanos) / 1_000_000L).coerceAtLeast(0L))
                     location?.takeIf { abs(it.elapsedRealtimeNanos - sampleTimeNanos) <= 10_000_000_000L }?.let {
