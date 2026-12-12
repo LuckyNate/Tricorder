@@ -3,12 +3,40 @@
   const telemetry = document.getElementById('telemetry');
   const mapHost = document.getElementById('map');
 
+  const NOTICE_DURATION_MS = 12000;
+  let noticeUntil = 0;
+  let noticeTimer = null;
+
+  function mapStatusText() {
+    return hasLocation ? 'Third-person map live' : 'Third-person map — waiting for GPS';
+  }
+
   function setStatus(message) {
-    if (status) status.textContent = String(message || '');
+    if (!status) return;
+    if (Date.now() < noticeUntil) return;
+    status.textContent = String(message || '');
+  }
+
+  // Native notices (updates, permissions) own the status line for a short time,
+  // then the map status comes back by itself.
+  function showNotice(message) {
+    const text = String(message || '').trim();
+    if (!status || !text) return;
+    noticeUntil = Date.now() + NOTICE_DURATION_MS;
+    status.textContent = text;
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      noticeUntil = 0;
+      status.textContent = mapStatusText();
+    }, NOTICE_DURATION_MS);
   }
 
   function fail(error) {
     const message = error && error.message ? error.message : String(error || 'unknown error');
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = null;
+    noticeUntil = 0;
     setStatus(`MAP FAULT: ${message}`);
   }
 
@@ -477,7 +505,7 @@
     onSensorAvailability() {},
 
     onStatus(message) {
-      if (!hasLocation) setStatus(message || 'Waiting for GPS');
+      showNotice(message);
     },
 
     snapshotState() {

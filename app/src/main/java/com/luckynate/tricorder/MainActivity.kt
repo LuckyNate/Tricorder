@@ -31,8 +31,6 @@ import android.webkit.WebViewClient
 import androidx.core.location.LocationCompat
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.ArrayDeque
 import kotlin.math.PI
 import kotlin.math.abs
@@ -78,9 +76,9 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
     private var lastRadioPayload: String? = null
     private var lastRadioFrameAtMs = 0L
     private val availabilityStates = HashMap<String, String>()
-    private var lastUpdateCheckAt = 0L
     private var pageReady = false
     private var recoveryAttempted = false
+    private val pendingStatus = ArrayDeque<String>()
 
     companion object {
         private const val SENSOR_PERMISSION_REQUEST = 1001
@@ -91,9 +89,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
         private const val GPS_FRESH_NANOS = 30_000_000_000L
         private const val MAX_LOCATION_HISTORY = 128
         private const val MAX_HEADING_HISTORY = 256
-        private const val UPDATE_CHECK_THROTTLE_MS = 30_000L
-        private const val UPDATE_API_URL = "https://api.github.com/repos/LuckyNate/Tricorder/releases/tags/latest"
-        private val RELEASE_VERSION_CODE_PATTERN = Regex("(?m)^versionCode=(\\d+)\\s*$")
+        private const val MAX_PENDING_STATUS = 32
     }
 
     private val wifiScanReceiver = object : BroadcastReceiver() {
@@ -151,6 +147,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
                     if (url?.startsWith("file:///android_asset/index.html") != true) return
                     pageReady = true
                     restoreStateIfAvailable()
+                    flushPendingStatus()
                     handler.removeCallbacks(stateSnapshotLoop)
                     handler.postDelayed(stateSnapshotLoop, STATE_SNAPSHOT_INTERVAL_MS)
                 }
@@ -192,6 +189,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
         nearbyNetworkScanner = NearbyNetworkScanner(applicationContext)
         radioScanner = RadioScanner(applicationContext)
         appUpdater = AppUpdater(this, ::sendStatus)
+        checkForUpdates()
         requestSensorPermissions()
     }
 
@@ -676,9 +674,26 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
     }
 
     private fun sendStatus(message: String) {
+        runOnUiThread {
+            if (pageReady) {
+                webView.evaluateJavascript(statusScript(message), null)
+            } else {
+                pendingStatus.addLast(message)
+                while (pendingStatus.size > MAX_PENDING_STATUS) pendingStatus.removeFirst()
+            }
+        }
+    }
+
+    private fun flushPendingStatus() {
+        if (pendingStatus.isEmpty()) return
+        val messages = pendingStatus.toList()
+        pendingStatus.clear()
+        messages.forEach { message -> webView.evaluateJavascript(statusScript(message), null) }
+    }
+
+    private fun statusScript(message: String): String {
         val escaped = message.replace("\\", "\\\\").replace("'", "\\'")
-        val script = "window.Tricorder && window.Tricorder.onStatus('$escaped');"
-        runOnUiThread { webView.evaluateJavascript(script, null) }
+        return "window.Tricorder && window.Tricorder.onStatus('$escaped');"
     }
 
     private fun sendSensorAvailability(id: String, state: String) {
