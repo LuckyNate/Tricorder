@@ -22,6 +22,10 @@
   const MAX_MARKER_PX = 90;
   const DOT_PX = 4;
   const HORIZON_METERS = 300;
+  // The phone's web view can hold the camera request open. These limits keep
+  // the view usable instead of waiting forever.
+  const CAMERA_START_TIMEOUT_MS = 8000;
+  const CAMERA_PICTURE_TIMEOUT_MS = 2500;
 
   const tricorder = window.Tricorder || (window.Tricorder = {});
   const previous = {
@@ -48,6 +52,7 @@
   let stream = null;
   let cameraState = 'idle';
   let cameraMessage = '';
+  let cameraTimer = null;
   let running = false;
   let looping = false;
   let lastRender = 0;
@@ -157,7 +162,7 @@
       empty.textContent = 'Starting camera';
       return;
     }
-    if (cameraState === 'failed') {
+    if (cameraState === 'failed' || cameraState === 'nopicture') {
       empty.hidden = false;
       empty.textContent = cameraMessage || 'Camera unavailable';
       return;
@@ -173,6 +178,20 @@
     empty.hidden = true;
   }
 
+  function clearCameraTimer() {
+    if (cameraTimer) {
+      clearTimeout(cameraTimer);
+      cameraTimer = null;
+    }
+  }
+
+  function cameraFailed(message) {
+    clearCameraTimer();
+    cameraState = 'failed';
+    cameraMessage = message;
+    setEmptyText();
+  }
+
   async function startCamera() {
     if (!video) return;
     if (stream || cameraState === 'starting') return;
@@ -181,10 +200,15 @@
     cameraMessage = '';
     setEmptyText();
 
+    clearCameraTimer();
+    cameraTimer = setTimeout(() => {
+      cameraTimer = null;
+      if (cameraState !== 'starting') return;
+      cameraFailed('Camera did not start — tap to retry');
+    }, CAMERA_START_TIMEOUT_MS);
+
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-      cameraState = 'failed';
-      cameraMessage = 'Camera not available — targets still drawn';
-      setEmptyText();
+      cameraFailed('Camera not available — targets still drawn');
       return;
     }
 
@@ -193,19 +217,39 @@
         audio: false,
         video: { facingMode: { ideal: 'environment' } }
       });
-      video.srcObject = stream;
-      await video.play();
-      cameraState = 'live';
-      cameraMessage = '';
     } catch (error) {
       stream = null;
-      cameraState = 'failed';
-      cameraMessage = 'Camera blocked or missing — targets still drawn';
+      cameraFailed('Camera blocked or missing — targets still drawn');
+      return;
     }
+
+    // The stream is live now. Playback may still be refused by the web view,
+    // so the state must not wait for it.
+    clearCameraTimer();
+    video.muted = true;
+    video.srcObject = stream;
+    cameraState = 'live';
+    cameraMessage = '';
     setEmptyText();
+
+    try {
+      const playing = video.play();
+      if (playing && typeof playing.catch === 'function') playing.catch(() => {});
+    } catch (_) {}
+
+    // A refused picture leaves the video empty. Say so instead of showing black.
+    cameraTimer = setTimeout(() => {
+      cameraTimer = null;
+      if (cameraState !== 'live') return;
+      if (video.videoWidth > 0) return;
+      cameraState = 'nopicture';
+      cameraMessage = 'Camera picture blocked — tap to retry';
+      setEmptyText();
+    }, CAMERA_PICTURE_TIMEOUT_MS);
   }
 
   function stopCamera() {
+    clearCameraTimer();
     if (stream) {
       stream.getTracks().forEach(track => {
         try { track.stop(); } catch (_) {}
@@ -497,6 +541,16 @@
 
     buildControls();
     render();
+
+    // A stuck or blocked camera can be retried with a tap on the message.
+    if (empty) {
+      empty.style.pointerEvents = 'auto';
+      empty.addEventListener('click', () => {
+        if (cameraState === 'starting' || cameraState === 'live') return;
+        stopCamera();
+        startCamera();
+      });
+    }
 
     window.addEventListener('tricorder:view', event => {
       if (event && event.detail) onViewChange(String(event.detail));
