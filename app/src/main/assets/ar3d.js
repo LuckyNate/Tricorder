@@ -364,30 +364,25 @@
 
     const basis = cameraBasis();
     const focal = focalPixels(width, height);
-    const range = Number(shared.getRange()) || 20;
 
     drawHorizon(basis, focal, width, height, ratio);
 
+    // No range limit here: the 3D view has room for every target it can place.
     const rows = shared.visibleTargets();
-    const inRange = [];
-    let beyondRange = 0;
+    const placeable = [];
 
     rows.forEach(target => {
       const local = shared.relativeToPhone(target);
       if (!local) return;
       if (!finite(local.distance) || local.distance <= 0) return;
-      if (local.distance > range) {
-        beyondRange += 1;
-        return;
-      }
-      inRange.push({ target, local });
+      placeable.push({ target, local });
     });
 
     // Far first, so near markers sit on top.
-    inRange.sort((a, b) => b.local.distance - a.local.distance);
+    placeable.sort((a, b) => b.local.distance - a.local.distance);
 
     let drawn = 0;
-    inRange.forEach(entry => {
+    placeable.forEach(entry => {
       const opacity = shared.ageOpacity(entry.target);
       if (drawTarget(entry.target, entry.local, basis, focal, width, height, ratio, opacity)) {
         drawn += 1;
@@ -397,7 +392,6 @@
     if (count) {
       const parts = [`${rows.length} target${rows.length === 1 ? '' : 's'}`];
       parts.push(`${drawn} on screen`);
-      if (beyondRange > 0) parts.push(`${beyondRange} beyond ${range} m`);
       count.textContent = parts.join(' · ');
     }
 
@@ -411,20 +405,6 @@
     if (!top) return;
     const shared = tricorder.radarShared;
     if (!shared) return;
-
-    const ranges = document.createElement('div');
-    ranges.id = 'ar3dRanges';
-    shared.RANGE_OPTIONS.forEach(meters => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.dataset.range = String(meters);
-      button.textContent = meters >= 1000 ? '1 km' : `${meters}`;
-      button.addEventListener('click', () => {
-        shared.setRange(meters);
-        syncControls();
-      });
-      ranges.append(button);
-    });
 
     const layers = document.createElement('div');
     layers.id = 'ar3dLayers';
@@ -447,21 +427,13 @@
     counter.id = 'ar3dCount';
     count = counter;
 
-    top.append(ranges, layers, counter);
+    top.append(layers, counter);
     syncControls();
   }
 
   function syncControls() {
     const shared = tricorder.radarShared;
     if (!shared) return;
-
-    const ranges = document.getElementById('ar3dRanges');
-    if (ranges) {
-      const active = shared.getRange();
-      Array.from(ranges.children).forEach(button => {
-        button.className = Number(button.dataset.range) === active ? 'ar3dActive' : '';
-      });
-    }
 
     const layers = document.getElementById('ar3dLayers');
     if (layers) {
