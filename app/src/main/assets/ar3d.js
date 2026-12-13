@@ -1,0 +1,565 @@
+// AR 3D view: the rear camera picture with the radar targets drawn over it.
+//
+// One target model: this file reads the solved targets from radar.js through
+// window.Tricorder.radarShared. It never solves a position of its own.
+//
+// Projection follows docs/3D_SPATIAL_SPEC.md: the Android rotation matrix gives
+// the camera basis in local ENU meters, and every marker goes through the same
+// pinhole formula. No heading offsets or CSS rotations are added here.
+
+(() => {
+  'use strict';
+
+  const DEG = Math.PI / 180;
+
+  // Rear-camera horizontal field of view of the full video frame. The visible
+  // part is narrower when the video is cropped to fill a portrait screen.
+  const HFOV_DEGREES = 65;
+  const EYE_HEIGHT_METERS = 1.6;
+  const NEAR_PLANE = 0.5;
+  const RENDER_INTERVAL_MS = 33;
+  const MIN_MARKER_PX = 7;
+  const MAX_MARKER_PX = 90;
+  const DOT_PX = 4;
+  const HORIZON_METERS = 300;
+
+  const tricorder = window.Tricorder || (window.Tricorder = {});
+  const previous = {
+    onHeading: tricorder.onHeading,
+    onOrientationMatrix: tricorder.onOrientationMatrix
+  };
+
+  const pose = {
+    heading: 0,
+    matrix: null,
+    displayRotation: 0,
+    declination: 0
+  };
+
+  let panel = null;
+  let video = null;
+  let canvas = null;
+  let context = null;
+  let top = null;
+  let empty = null;
+  let list = null;
+  let count = null;
+
+  let stream = null;
+  let cameraState = 'idle';
+  let cameraMessage = '';
+  let running = false;
+  let looping = false;
+  let lastRender = 0;
+
+  function finite(value) {
+    if (value === null || value === undefined || value === '') return false;
+    return Number.isFinite(Number(value));
+  }
+
+  function wrapDegrees(value) {
+    return ((Number(value) % 360) + 360) % 360;
+  }
+
+  // ----- camera basis -----
+
+  // Same conversion as docs/3D_SPATIAL_SPEC.md: Android matrix rows map a
+  // device vector to magnetic east, magnetic north and up. Declination turns
+  // that horizontal basis to true north, exactly once.
+  function toWorldVector(matrix, declinationDegrees, device) {
+    const dx = Number(device.x) || 0;
+    const dy = Number(device.y) || 0;
+    const dz = Number(device.z) || 0;
+
+    const magneticEast = matrix[0] * dx + matrix[1] * dy + matrix[2] * dz;
+    const magneticNorth = matrix[3] * dx + matrix[4] * dy + matrix[5] * dz;
+    const up = matrix[6] * dx + matrix[7] * dy + matrix[8] * dz;
+
+    const angle = (finite(declinationDegrees) ? Number(declinationDegrees) : 0) * DEG;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+
+    const east = magneticEast * cos + magneticNorth * sin;
+    const north = -magneticEast * sin + magneticNorth * cos;
+    const length = Math.hypot(east, up, north) || 1;
+
+    return { x: east / length, y: up / length, z: north / length };
+  }
+
+  function screenRightAxis(displayRotation) {
+    switch (Number(displayRotation) || 0) {
+      case 1: return { x: 0, y: 1, z: 0 };
+      case 2: return { x: -1, y: 0, z: 0 };
+      case 3: return { x: 0, y: -1, z: 0 };
+      default: return { x: 1, y: 0, z: 0 };
+    }
+  }
+
+  function screenTopAxis(displayRotation) {
+    switch (Number(displayRotation) || 0) {
+      case 1: return { x: -1, y: 0, z: 0 };
+      case 2: return { x: 0, y: -1, z: 0 };
+      case 3: return { x: 1, y: 0, z: 0 };
+      default: return { x: 0, y: 1, z: 0 };
+    }
+  }
+
+  // Heading alone cannot carry tilt. It is the fallback only when Android has
+  // not delivered a rotation matrix yet.
+  function cameraBasis() {
+    const matrix = pose.matrix;
+    if (Array.isArray(matrix) && matrix.length === 9) {
+      return {
+        right: toWorldVector(matrix, pose.declination, screenRightAxis(pose.displayRotation)),
+        up: toWorldVector(matrix, pose.declination, screenTopAxis(pose.displayRotation)),
+        forward: toWorldVector(matrix, pose.declination, { x: 0, y: 0, z: -1 })
+      };
+    }
+
+    const radians = pose.heading * DEG;
+    return {
+      right: { x: Math.cos(radians), y: 0, z: -Math.sin(radians) },
+      up: { x: 0, y: 1, z: 0 },
+      forward: { x: Math.sin(radians), y: 0, z: Math.cos(radians) }
+    };
+  }
+
+  // Point in local ENU meters (+X east, +Y up, +Z north) to a screen pixel.
+  function project(point, basis, focal, width, height) {
+    const camX = point.x * basis.right.x + point.y * basis.right.y + point.z * basis.right.z;
+    const camY = point.x * basis.up.x + point.y * basis.up.y + point.z * basis.up.z;
+    const camZ = point.x * basis.forward.x + point.y * basis.forward.y + point.z * basis.forward.z;
+
+    if (!(camZ > NEAR_PLANE)) return null;
+    return {
+      x: width / 2 + (camX / camZ) * focal,
+      y: height / 2 - (camY / camZ) * focal,
+      depth: camZ
+    };
+  }
+
+  // The camera view is cropped to fill the screen (object-fit: cover), so the
+  // focal length must use the same scale factor as that crop.
+  function focalPixels(width, height) {
+    const videoWidth = (video && video.videoWidth) || 16;
+    const videoHeight = (video && video.videoHeight) || 9;
+    const focalVideo = (videoWidth / 2) / Math.tan((HFOV_DEGREES * DEG) / 2);
+    const scale = Math.max(width / videoWidth, height / videoHeight);
+    return focalVideo * scale;
+  }
+
+  // ----- camera stream -----
+
+  function setEmptyText() {
+    if (!empty) return;
+    if (cameraState === 'starting') {
+      empty.hidden = false;
+      empty.textContent = 'Starting camera';
+      return;
+    }
+    if (cameraState === 'failed') {
+      empty.hidden = false;
+      empty.textContent = cameraMessage || 'Camera unavailable';
+      return;
+    }
+
+    const shared = tricorder.radarShared;
+    const total = shared ? shared.visibleTargets().length : 0;
+    if (total === 0) {
+      empty.hidden = false;
+      empty.textContent = 'No signals yet';
+      return;
+    }
+    empty.hidden = true;
+  }
+
+  async function startCamera() {
+    if (!video) return;
+    if (stream || cameraState === 'starting') return;
+
+    cameraState = 'starting';
+    cameraMessage = '';
+    setEmptyText();
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      cameraState = 'failed';
+      cameraMessage = 'Camera not available — targets still drawn';
+      setEmptyText();
+      return;
+    }
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' } }
+      });
+      video.srcObject = stream;
+      await video.play();
+      cameraState = 'live';
+      cameraMessage = '';
+    } catch (error) {
+      stream = null;
+      cameraState = 'failed';
+      cameraMessage = 'Camera blocked or missing — targets still drawn';
+    }
+    setEmptyText();
+  }
+
+  function stopCamera() {
+    if (stream) {
+      stream.getTracks().forEach(track => {
+        try { track.stop(); } catch (_) {}
+      });
+      stream = null;
+    }
+    if (video) {
+      try { video.srcObject = null; } catch (_) {}
+    }
+    cameraState = 'idle';
+    cameraMessage = '';
+  }
+
+  // ----- drawing -----
+
+  function drawHorizon(basis, focal, width, height, ratio) {
+    const groundLength = Math.hypot(basis.forward.x, basis.forward.z);
+    if (!(groundLength > 0.001)) return;
+
+    const placed = project(
+      {
+        x: (basis.forward.x / groundLength) * HORIZON_METERS,
+        y: 0,
+        z: (basis.forward.z / groundLength) * HORIZON_METERS
+      },
+      basis,
+      focal,
+      width,
+      height
+    );
+    if (!placed) return;
+
+    context.save();
+    context.strokeStyle = 'rgba(57, 211, 83, 0.30)';
+    context.lineWidth = 1 * ratio;
+    context.beginPath();
+    context.moveTo(0, placed.y);
+    context.lineTo(width, placed.y);
+    context.stroke();
+    context.restore();
+  }
+
+  function markerRadiusPixels(sigma, depth, focal, ratio) {
+    const meters = Math.max(0.3, Number(sigma) || 0);
+    const radius = Math.atan2(meters, Math.max(NEAR_PLANE, depth)) * focal;
+    return Math.max(MIN_MARKER_PX * ratio, Math.min(MAX_MARKER_PX * ratio, radius));
+  }
+
+  function drawTarget(target, local, basis, focal, width, height, ratio, opacity) {
+    const radians = local.bearing * DEG;
+    const point = {
+      x: Math.sin(radians) * local.distance,
+      y: -EYE_HEIGHT_METERS,
+      z: Math.cos(radians) * local.distance
+    };
+
+    const placed = project(point, basis, focal, width, height);
+    if (!placed) return false;
+
+    const radius = markerRadiusPixels(local.sigma, placed.depth, focal, ratio);
+    const dot = DOT_PX * ratio;
+
+    // Off-screen markers are not drawn and not counted.
+    if (
+      placed.x < -radius ||
+      placed.x > width + radius ||
+      placed.y < -radius ||
+      placed.y > height + radius
+    ) return false;
+
+    context.save();
+    context.globalAlpha = opacity;
+
+    context.strokeStyle = target.color;
+    context.lineWidth = Math.max(1, 1.2 * ratio);
+    context.beginPath();
+    context.arc(placed.x, placed.y, radius, 0, Math.PI * 2);
+    context.stroke();
+
+    context.fillStyle = target.color;
+    context.beginPath();
+    context.arc(placed.x, placed.y, dot, 0, Math.PI * 2);
+    context.fill();
+
+    const label = `${target.name}`;
+    const meta = `${Math.round(local.distance)} m · ±${Math.round(local.sigma)} m`;
+
+    context.font = `${Math.round(12 * ratio)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    context.textAlign = 'center';
+    context.textBaseline = 'bottom';
+
+    const labelY = placed.y - radius - 6 * ratio;
+    context.lineWidth = 3 * ratio;
+    context.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+    context.strokeText(label, placed.x, labelY);
+    context.fillStyle = '#eaffef';
+    context.fillText(label, placed.x, labelY);
+
+    context.font = `${Math.round(10 * ratio)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    const metaY = labelY + 12 * ratio;
+    context.strokeText(meta, placed.x, metaY);
+    context.fillStyle = target.color;
+    context.fillText(meta, placed.x, metaY);
+
+    context.restore();
+    return true;
+  }
+
+  function renderList(rows) {
+    if (!list) return;
+    const shared = tricorder.radarShared;
+    list.textContent = '';
+    if (!shared) return;
+
+    rows.forEach(target => {
+      const row = document.createElement('div');
+      row.className = 'radarRow';
+
+      const dot = document.createElement('span');
+      dot.className = 'radarDot';
+      dot.style.background = target.color;
+
+      const name = document.createElement('span');
+      name.className = 'radarName';
+      name.textContent = target.name;
+
+      const meta = document.createElement('span');
+      meta.className = 'radarMeta';
+      meta.textContent = shared.summaryFor(target);
+
+      const age = document.createElement('span');
+      age.className = 'radarAge';
+      age.textContent = `${Math.max(0, Math.round((Date.now() - (target.seenAt || Date.now())) / 1000))}s`;
+
+      row.append(dot, name, meta, age);
+      list.append(row);
+    });
+  }
+
+  function render() {
+    if (!canvas || !context || !panel || panel.hidden) return;
+
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(1, Math.round((rect.width || 0) * ratio));
+    const height = Math.max(1, Math.round((rect.height || 0) * ratio));
+
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    context.clearRect(0, 0, width, height);
+
+    const shared = tricorder.radarShared;
+    if (!shared || typeof shared.visibleTargets !== 'function') return;
+
+    const basis = cameraBasis();
+    const focal = focalPixels(width, height);
+    const range = Number(shared.getRange()) || 20;
+
+    drawHorizon(basis, focal, width, height, ratio);
+
+    const rows = shared.visibleTargets();
+    const inRange = [];
+    let beyondRange = 0;
+
+    rows.forEach(target => {
+      const local = shared.relativeToPhone(target);
+      if (!local) return;
+      if (!finite(local.distance) || local.distance <= 0) return;
+      if (local.distance > range) {
+        beyondRange += 1;
+        return;
+      }
+      inRange.push({ target, local });
+    });
+
+    // Far first, so near markers sit on top.
+    inRange.sort((a, b) => b.local.distance - a.local.distance);
+
+    let drawn = 0;
+    inRange.forEach(entry => {
+      const opacity = shared.ageOpacity(entry.target);
+      if (drawTarget(entry.target, entry.local, basis, focal, width, height, ratio, opacity)) {
+        drawn += 1;
+      }
+    });
+
+    if (count) {
+      const parts = [`${rows.length} target${rows.length === 1 ? '' : 's'}`];
+      parts.push(`${drawn} on screen`);
+      if (beyondRange > 0) parts.push(`${beyondRange} beyond ${range} m`);
+      count.textContent = parts.join(' · ');
+    }
+
+    setEmptyText();
+    renderList(rows);
+  }
+
+  // ----- controls -----
+
+  function buildControls() {
+    if (!top) return;
+    const shared = tricorder.radarShared;
+    if (!shared) return;
+
+    const ranges = document.createElement('div');
+    ranges.id = 'ar3dRanges';
+    shared.RANGE_OPTIONS.forEach(meters => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.range = String(meters);
+      button.textContent = meters >= 1000 ? '1 km' : `${meters}`;
+      button.addEventListener('click', () => {
+        shared.setRange(meters);
+        syncControls();
+      });
+      ranges.append(button);
+    });
+
+    const layers = document.createElement('div');
+    layers.id = 'ar3dLayers';
+    [
+      { kind: 'wifi', label: 'Wi-Fi' },
+      { kind: 'bt', label: 'Bluetooth' }
+    ].forEach(layer => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.layer = layer.kind;
+      button.textContent = layer.label;
+      button.addEventListener('click', () => {
+        shared.toggleLayer(layer.kind);
+        syncControls();
+      });
+      layers.append(button);
+    });
+
+    const counter = document.createElement('div');
+    counter.id = 'ar3dCount';
+    count = counter;
+
+    top.append(ranges, layers, counter);
+    syncControls();
+  }
+
+  function syncControls() {
+    const shared = tricorder.radarShared;
+    if (!shared) return;
+
+    const ranges = document.getElementById('ar3dRanges');
+    if (ranges) {
+      const active = shared.getRange();
+      Array.from(ranges.children).forEach(button => {
+        button.className = Number(button.dataset.range) === active ? 'ar3dActive' : '';
+      });
+    }
+
+    const layers = document.getElementById('ar3dLayers');
+    if (layers) {
+      const state = shared.getLayers();
+      Array.from(layers.children).forEach(button => {
+        const kind = button.dataset.layer;
+        button.className = state[kind] ? 'ar3dActive' : '';
+      });
+    }
+  }
+
+  // ----- view lifecycle -----
+
+  function tick(now) {
+    if (!running) {
+      looping = false;
+      return;
+    }
+    if (now - lastRender >= RENDER_INTERVAL_MS) {
+      lastRender = now;
+      render();
+    }
+    window.requestAnimationFrame(tick);
+  }
+
+  function startLoop() {
+    if (looping) return;
+    looping = true;
+    lastRender = 0;
+    window.requestAnimationFrame(tick);
+  }
+
+  function onViewChange(name) {
+    const active = name === 'ar3d';
+    // The view bar hides the radar and detector panels itself; this panel
+    // shows and hides itself so the shared view code stays untouched.
+    if (panel) panel.hidden = !active;
+    running = active;
+    if (active) {
+      syncControls();
+      startCamera();
+      startLoop();
+    } else {
+      stopCamera();
+    }
+  }
+
+  function init() {
+    panel = document.getElementById('ar3d');
+    if (!panel) return;
+
+    video = document.getElementById('ar3dFeed');
+    canvas = document.getElementById('ar3dCanvas');
+    top = document.getElementById('ar3dTop');
+    empty = document.getElementById('ar3dEmpty');
+    list = document.getElementById('ar3dList');
+
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    context = canvas.getContext('2d');
+    if (!context) return;
+
+    buildControls();
+    render();
+
+    window.addEventListener('tricorder:view', event => {
+      if (event && event.detail) onViewChange(String(event.detail));
+    });
+
+    // The view bar starts on the map, so the camera stays off until the user
+    // opens AR 3D.
+    if (!panel.hidden) onViewChange('ar3d');
+  }
+
+  tricorder.onHeading = function (heading) {
+    if (finite(heading)) pose.heading = wrapDegrees(Number(heading));
+    if (typeof previous.onHeading === 'function') {
+      try {
+        previous.onHeading.apply(tricorder, arguments);
+      } catch (_) {}
+    }
+  };
+
+  tricorder.onOrientationMatrix = function (matrix, displayRotation, declination) {
+    if (Array.isArray(matrix) && matrix.length === 9) {
+      pose.matrix = matrix.map(Number);
+      pose.displayRotation = finite(displayRotation) ? Number(displayRotation) : 0;
+      pose.declination = finite(declination) ? Number(declination) : 0;
+    }
+    if (typeof previous.onOrientationMatrix === 'function') {
+      try {
+        previous.onOrientationMatrix.apply(tricorder, arguments);
+      } catch (_) {}
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
