@@ -1,6 +1,12 @@
+// The live sensor text under the map: every hardware sensor, the satellites in
+// use and the state of each radio. It shows what the phone reports and nothing
+// that it does not.
+
 (() => {
+  'use strict';
+
+  const core = window.TricorderCore;
   const host = document.getElementById('liveTelemetry');
-  const tricorder = window.Tricorder || (window.Tricorder = {});
   if (!host) return;
 
   let hardwareCatalog = [];
@@ -12,18 +18,6 @@
   let radioFrame = null;
   let nfcTag = null;
   const availability = new Map();
-
-  const previous = {
-    onWifiScan: tricorder.onWifiScan,
-    onBluetoothScan: tricorder.onBluetoothScan,
-    onRadioFrame: tricorder.onRadioFrame,
-    onNearbyNetworkScan: tricorder.onNearbyNetworkScan,
-    onHardwareSensorCatalog: tricorder.onHardwareSensorCatalog,
-    onHardwareSensorFrame: tricorder.onHardwareSensorFrame,
-    onGnssFrame: tricorder.onGnssFrame,
-    onNfcTag: tricorder.onNfcTag,
-    onSensorAvailability: tricorder.onSensorAvailability
-  };
 
   function finite(value) {
     return Number.isFinite(Number(value));
@@ -117,57 +111,49 @@
     host.textContent = output.join('\n');
   }
 
-  tricorder.onHardwareSensorCatalog = value => {
-    if (typeof previous.onHardwareSensorCatalog === 'function') previous.onHardwareSensorCatalog(value);
+  core.bridge.on('onHardwareSensorCatalog', value => {
     hardwareCatalog = rows(value);
     render();
-  };
+  });
 
-  tricorder.onHardwareSensorFrame = value => {
-    if (typeof previous.onHardwareSensorFrame === 'function') previous.onHardwareSensorFrame(value);
+  core.bridge.on('onHardwareSensorFrame', value => {
     hardwareFrame = rows(value);
     render();
-  };
+  });
 
-  tricorder.onGnssFrame = value => {
-    if (typeof previous.onGnssFrame === 'function') previous.onGnssFrame(value);
+  core.bridge.on('onGnssFrame', value => {
     gnssFrame = value && typeof value === 'object' ? value : null;
     render();
-  };
+  });
 
-  tricorder.onWifiScan = value => {
-    if (typeof previous.onWifiScan === 'function') previous.onWifiScan(value);
+  core.bridge.on('wifi', value => {
     wifiFrame = rows(value);
     render();
-  };
+  });
 
-  tricorder.onBluetoothScan = value => {
-    if (typeof previous.onBluetoothScan === 'function') previous.onBluetoothScan(value);
+  core.bridge.on('bluetooth', value => {
     bluetoothFrame = rows(value);
     render();
-  };
+  });
 
-  tricorder.onNearbyNetworkScan = value => {
-    if (typeof previous.onNearbyNetworkScan === 'function') previous.onNearbyNetworkScan(value);
+  core.bridge.on('onNearbyNetworkScan', value => {
     nearbyNetworkFrame = rows(value);
     render();
-  };
+  });
 
-  tricorder.onRadioFrame = value => {
-    if (typeof previous.onRadioFrame === 'function') previous.onRadioFrame(value);
+  core.bridge.on('onRadioFrame', value => {
     radioFrame = value;
     render();
-  };
+  });
 
-  tricorder.onNfcTag = value => {
-    if (typeof previous.onNfcTag === 'function') previous.onNfcTag(value);
+  core.bridge.on('onNfcTag', value => {
     nfcTag = value && typeof value === 'object' ? value : null;
     render();
-  };
+  });
 
-  tricorder.onSensorAvailability = (sensor, message) => {
-    if (typeof previous.onSensorAvailability === 'function') previous.onSensorAvailability(sensor, message);
-    if (sensor) availability.set(String(sensor), String(message || ''));
+  core.bridge.on('sensorAvailability', event => {
+    if (!event.sensor) return;
+    availability.set(event.sensor, event.state);
     render();
-  };
+  });
 })();

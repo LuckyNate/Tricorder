@@ -90,17 +90,26 @@ The ordinary 2D map remains available as the source viewport so MapLibre can kee
 
 ## Runtime structure
 
-`world-space.js`
-: Owns the authoritative geographic-to-ENU conversion, device orientation basis and perspective/top-down projectors.
+See `docs/AR_MODES_SPEC.md` for the current tree, the data contracts and the
+dependency rules. In short:
 
-`spatial-engine.js`
-: Owns the AR camera view and asks the world model to convert/project map geometry and targets.
+`core/math.js`, `core/geo.js`
+: Numbers, angles, places on the Earth and local metres.
 
-`map-reference-overlay.js`
-: Keeps MapLibre source geometry and terrain data synchronized with observer location/range.
+`core/pose.js`
+: The authoritative camera basis, lens, eye height and projection. ARCore owns the camera while it tracks.
 
-`orientation-bridge.js`
-: Delivers the Android rotation matrix, display rotation, declination and gravity to the shared world pose.
+`core/solve.js`
+: The range solver, the mirror test and the estimate fusion.
+
+`core/store.js`
+: One target registry and one observer state.
+
+`core/bridge.js`, `core/dom.js`
+: The Android callbacks, and the panels and render loop.
+
+`views/map.js`
+: The 2D map view (MapLibre), unchanged in behaviour.
 
 The retired transform-stack files (`spatial-view.js`, `unified-spatial.js`, `horizon-hybrid.js`, `ar-ground-map.js`) remain in the repository for history but are not loaded by `index.html`.
 

@@ -268,32 +268,23 @@
     });
   }
 
-  const tricorder = window.Tricorder || (window.Tricorder = {});
-  const previous = {
-    onWifiScan: tricorder.onWifiScan,
-    onBluetoothScan: tricorder.onBluetoothScan,
-    onSensorAvailability: tricorder.onSensorAvailability
-  };
+  const core = window.TricorderCore;
 
-  tricorder.onWifiScan = function () {
-    if (typeof previous.onWifiScan === 'function') previous.onWifiScan.apply(this, arguments);
-    detectWifi(arguments[0]);
-  };
+  core.bridge.on('wifi', rows => {
+    detectWifi(rows);
+    render();
+  });
 
-  tricorder.onBluetoothScan = function () {
-    if (typeof previous.onBluetoothScan === 'function') previous.onBluetoothScan.apply(this, arguments);
-    detectBluetooth(arguments[0]);
-  };
+  core.bridge.on('bluetooth', rows => {
+    detectBluetooth(rows);
+    render();
+  });
 
   // Native side explains when a radio gives nothing: off, no permission, scan failed.
-  tricorder.onSensorAvailability = function () {
-    if (typeof previous.onSensorAvailability === 'function') {
-      previous.onSensorAvailability.apply(this, arguments);
-    }
-    const sensor = text(arguments[0]);
-    if (!sensor) return;
-    state.notes.set(sensor, text(arguments[1]));
-  };
+  core.bridge.on('sensorAvailability', event => {
+    if (!event.sensor) return;
+    state.notes.set(event.sensor, event.state);
+  });
 
   function prune() {
     const now = Date.now();
@@ -414,35 +405,14 @@
     });
   }
 
-  function showView(name) {
+  // The panels and the view bar belong to core/dom.js. This view only draws its
+  // own list when it becomes visible.
+  function onShown(name) {
     state.view = name;
-    const radar = document.getElementById('radar');
-    const detector = document.getElementById('detector');
-    if (radar) radar.hidden = name !== 'radar';
-    if (detector) detector.hidden = name !== 'detector';
-
-    // The long sensor text list belongs to the map screen only.
-    const hud = document.getElementById('hud');
-    if (hud) hud.classList.toggle('hudQuiet', name !== 'map');
-
-    const bar = document.getElementById('viewBar');
-    if (bar) {
-      Array.from(bar.children).forEach(button => {
-        button.className = button.dataset.view === name ? 'viewActive' : '';
-      });
-    }
     if (name === 'detector') render();
-    window.dispatchEvent(new window.CustomEvent('tricorder:view', { detail: name }));
   }
 
   function buildControls(doc) {
-    const bar = doc.getElementById('viewBar');
-    if (bar) {
-      Array.from(bar.children).forEach(button => {
-        button.addEventListener('click', () => showView(button.dataset.view));
-      });
-    }
-
     const filters = doc.getElementById('detectorFilters');
     if (filters) {
       [
@@ -480,7 +450,7 @@
     if (!panel || !bar) return;
 
     buildControls(document);
-    showView('map');
+    window.addEventListener('tricorder:view', event => onShown(String(event.detail)));
 
     let lastRender = 0;
     const tick = () => {
@@ -494,7 +464,7 @@
     window.requestAnimationFrame(tick);
   }
 
-  window.TricorderViews = { show: showView };
+  window.TricorderViews = { show: core.dom.show };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

@@ -9,7 +9,7 @@
 (() => {
   'use strict';
 
-  const tricorder = window.Tricorder || (window.Tricorder = {});
+  const core = window.TricorderCore;
   const HISTORY_MS = 3000;
   const SOUND_COLOR = '#61f7f7';
   const MIN_QUALITY = 0.15;
@@ -97,28 +97,22 @@
     target.style.color = SOUND_COLOR;
   }
 
-  tricorder.onSoundFrame = function (levelDb, bearing, confidence) {
-    const level = Number(levelDb);
-    const angle = Number(bearing);
-    const quality = Number(confidence);
-    if (!Number.isFinite(level) || !Number.isFinite(angle)) return false;
-
+  core.bridge.on('sound', frame => {
+    if (!Number.isFinite(frame.level) || !Number.isFinite(frame.bearing)) return;
     samples.push({
-      level,
-      angle,
-      quality: Number.isFinite(quality) ? quality : 0,
+      level: frame.level,
+      angle: frame.bearing,
+      quality: Number.isFinite(frame.confidence) ? frame.confidence : 0,
       at: Date.now()
     });
     if (samples.length > 240) samples.shift();
-
     update();
-    return true;
-  };
+  });
 
   // Other views ask for the reduced value instead of reading the samples.
-  tricorder.soundState = function () {
-    return reduce(Date.now());
-  };
+  core.soundState = () => reduce(Date.now());
+  window.Tricorder = window.Tricorder || {};
+  window.Tricorder.soundState = core.soundState;
 
   window.addEventListener('tricorder:view', update);
 })();

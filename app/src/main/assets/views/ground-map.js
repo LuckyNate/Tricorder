@@ -1,7 +1,7 @@
 // The map on the ground in AR 3D.
 //
 // This file draws OpenStreetMap tiles on a real ground plane and hands that
-// plane to three.js, which uses the one camera model from world-model.js. It
+// plane to three.js, which uses the one camera model from core/pose.js. It
 // owns only the map picture: the camera, the eye height and the field of view
 // come from the model, never from here.
 //
@@ -12,10 +12,12 @@
   'use strict';
 
   if (!window.THREE) throw new Error('AR ground map loaded before Three.js');
-  if (!window.WorldModel) throw new Error('AR ground map loaded before WorldModel');
+  if (!window.WorldModel) throw new Error('AR ground map loaded before the pose model');
 
   const THREE = window.THREE;
   const WorldModel = window.WorldModel;
+  const core = window.TricorderCore;
+  const { finite } = core.math;
 
   const DEG = Math.PI / 180;
   const TILE_ZOOM = 19;
@@ -80,7 +82,7 @@
     }
 
     needsRebuild(latitude, longitude) {
-      if (!WorldModel.finite(latitude) || !WorldModel.finite(longitude)) return false;
+      if (!finite(latitude) || !finite(longitude)) return false;
       const block = this.blockOf(latitude, longitude);
       return this.blockKey !== `${block.zoom}/${block.startX}/${block.startY}`;
     }
@@ -247,7 +249,7 @@
 
     update(latitude, longitude) {
       if (this.failed) return;
-      if (!WorldModel.finite(latitude) || !WorldModel.finite(longitude)) {
+      if (!finite(latitude) || !finite(longitude)) {
         if (this.mesh) this.mesh.visible = false;
         return;
       }

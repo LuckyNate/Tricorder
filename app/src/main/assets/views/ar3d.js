@@ -1,11 +1,11 @@
 // AR 3D view: the rear camera picture with the map on the ground and the radar
 // targets drawn over it.
 //
-// One target model: this file reads the solved targets from radar.js through
-// window.Tricorder.radarShared. It never solves a position of its own.
+// One target model: this file reads the solved targets from core/store.js. It
+// never solves a position of its own.
 //
 // One spatial model: every camera direction, eye height, field of view and
-// projection comes from world-model.js. This file adds no offsets, no CSS
+// projection comes from core/pose.js. This file adds no offsets, no CSS
 // rotations and no second copy of that maths.
 
 (() => {
@@ -13,8 +13,10 @@
 
   const DEG = Math.PI / 180;
 
-  if (!window.WorldModel) throw new Error('AR 3D loaded before WorldModel');
+  if (!window.WorldModel) throw new Error('AR 3D loaded before the pose model');
   const WorldModel = window.WorldModel;
+  const core = window.TricorderCore;
+  const store = core.store;
 
   const RENDER_INTERVAL_MS = 33;
   const MIN_MARKER_PX = 7;
@@ -27,10 +29,6 @@
   const CAMERA_PICTURE_TIMEOUT_MS = 2500;
 
   const tricorder = window.Tricorder || (window.Tricorder = {});
-  const previous = {
-    onHeading: tricorder.onHeading,
-    onOrientationMatrix: tricorder.onOrientationMatrix
-  };
 
   let groundMap = null;
 
@@ -94,7 +92,7 @@
       return;
     }
 
-    const shared = tricorder.radarShared;
+    const shared = store;
     const total = shared ? shared.visibleTargets().length : 0;
     if (total === 0) {
       empty.hidden = false;
@@ -289,7 +287,7 @@
 
   function renderList(rows) {
     if (!list) return;
-    const shared = tricorder.radarShared;
+    const shared = store;
     list.textContent = '';
     if (!shared) return;
 
@@ -332,7 +330,7 @@
     }
     context.clearRect(0, 0, width, height);
 
-    const shared = tricorder.radarShared;
+    const shared = store;
     if (!shared || typeof shared.visibleTargets !== 'function') return;
 
     // One view for every layer: the canvas size and the real video shape.
@@ -394,7 +392,7 @@
 
   function buildControls() {
     if (!top) return;
-    const shared = tricorder.radarShared;
+    const shared = store;
     if (!shared) return;
 
     const layers = document.createElement('div');
@@ -423,7 +421,7 @@
   }
 
   function syncControls() {
-    const shared = tricorder.radarShared;
+    const shared = store;
     if (!shared) return;
 
     const layers = document.getElementById('ar3dLayers');
@@ -521,18 +519,14 @@
     line.textContent = `Compass ${heading}\u00b0 \u00b7 AR start turned ${offset}\u00b0`;
   }
 
-  tricorder.onArCalibration = function (heading, offset) {
-    const h = Number(heading);
-    const o = Number(offset);
-    if (!Number.isFinite(h) || !Number.isFinite(o)) return false;
-    arCalibration = { heading: h, offset: o };
+  core.bridge.on('arCalibration', calibration => {
+    arCalibration = { heading: calibration.heading, offset: calibration.offset };
     renderCalibration();
-    return true;
-  };
+  });
 
-  tricorder.onArSession = function (live) {
-    const next = live === true || live === 'true';
-    WorldModel.setArSession(next);
+  // ARCore started or stopped. The pose model is already set by the bridge;
+  // this view only reacts.
+  core.bridge.on('arSession', next => {
     arLive = next;
     document.body.classList.toggle('arCoreLive', next);
     if (next) {
@@ -552,7 +546,7 @@
       if (running) startCamera();
     }
     setEmptyText();
-  };
+  });
 
   function onViewChange(name) {
     const active = name === 'ar3d';
@@ -615,24 +609,6 @@
     // opens AR 3D.
     if (!panel.hidden) onViewChange('ar3d');
   }
-
-  tricorder.onHeading = function (heading) {
-    if (finite(heading)) WorldModel.setHeading(Number(heading));
-    if (typeof previous.onHeading === 'function') {
-      try {
-        previous.onHeading.apply(tricorder, arguments);
-      } catch (_) {}
-    }
-  };
-
-  tricorder.onOrientationMatrix = function (matrix, displayRotation, declination) {
-    WorldModel.setOrientation(matrix, displayRotation, declination);
-    if (typeof previous.onOrientationMatrix === 'function') {
-      try {
-        previous.onOrientationMatrix.apply(tricorder, arguments);
-      } catch (_) {}
-    }
-  };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

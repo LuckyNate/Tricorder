@@ -1,40 +1,25 @@
-// The one authoritative spatial model.
+// The one spatial model: where the camera is, which way it looks, what lens it
+// has and where a point in metres lands on the screen.
 //
-// Every file that turns a position into a place on the screen reads this file.
-// Nothing else may keep its own copy of these rules:
-//   - latitude/longitude to local metres east and north;
-//   - the camera direction, from the Android rotation matrix;
-//   - eye height above the ground;
-//   - the real camera field of view;
-//   - the pinhole projection from local metres to screen pixels.
+// Nothing else may keep a copy of these rules. Views read this file.
 //
 // Local axes are x = east, y = up, z = north, in metres, with the phone at the
-// origin. That triple is left-handed, so any three.js scene must pass north as
-// -z. ground-map.js is the only file that does that switch.
+// origin. ARCore owns the camera direction, the lens and the floor while it
+// tracks; the sensor matrix and the compass stand aside then.
 
 (() => {
   'use strict';
 
-  const DEG = Math.PI / 180;
-  const METERS_PER_DEGREE_LAT = 111320;
+  const core = window.TricorderCore || (window.TricorderCore = {});
+  const { finite, wrapDegrees, DEG } = core.math;
+  const geo = core.geo;
+
   const NEAR_PLANE_METERS = 0.5;
-  // Field of view across the long side of the camera picture, used until the
-  // real lens arrives from Android.
+  // Field of view across the long side of the camera picture, used only while
+  // ARCore is not tracking. ARCore gives the real lens while it runs.
   const DEFAULT_HORIZONTAL_FOV_DEGREES = 65;
   const DEFAULT_EYE_HEIGHT_METERS = 1.6;
 
-  function finite(value) {
-    if (value === null || value === undefined || value === '') return false;
-    return Number.isFinite(Number(value));
-  }
-
-  function wrapDegrees(value) {
-    return ((Number(value) % 360) + 360) % 360;
-  }
-
-  // ARCore tracking, when the phone supports it. While it runs, it owns the
-  // camera direction and the lens, so the sensor matrix and the compass stand
-  // aside instead of fighting it.
   const ar = {
     live: false,
     tracking: false,
@@ -42,8 +27,6 @@
     imageWidth: 0,
     imageHeight: 0,
     // Where the camera is, in metres east, north and up from the AR start.
-    // ARCore holds this to about a centimetre, so a small wave of the hand is
-    // a real baseline for the position solve.
     position: null
   };
 
@@ -57,35 +40,6 @@
     floorKnown: false,
     view: { width: 1, height: 1, videoWidth: 16, videoHeight: 9 }
   };
-
-  function metresPerDegreeLongitude(latitude) {
-    return METERS_PER_DEGREE_LAT * Math.cos(Number(latitude) * DEG);
-  }
-
-  // Two places on the Earth to metres east and north of a chosen origin.
-  function geoToEnu(originLatitude, originLongitude, latitude, longitude) {
-    if (!finite(originLatitude) || !finite(originLongitude)) return null;
-    if (!finite(latitude) || !finite(longitude)) return null;
-    const originLat = Number(originLatitude);
-    const meanLatitude = (originLat + Number(latitude)) * 0.5;
-    return {
-      east: (Number(longitude) - Number(originLongitude)) * metresPerDegreeLongitude(meanLatitude),
-      north: (Number(latitude) - originLat) * METERS_PER_DEGREE_LAT
-    };
-  }
-
-  function enuToGeo(originLatitude, originLongitude, east, north) {
-    if (!finite(originLatitude) || !finite(originLongitude)) return null;
-    if (!finite(east) || !finite(north)) return null;
-    const originLat = Number(originLatitude);
-    const latitude = originLat + Number(north) / METERS_PER_DEGREE_LAT;
-    const scale = metresPerDegreeLongitude((originLat + latitude) * 0.5);
-    if (!Number.isFinite(scale) || Math.abs(scale) < 1e-6) return null;
-    return {
-      latitude,
-      longitude: Number(originLongitude) + Number(east) / scale
-    };
-  }
 
   // ----- camera direction -----
 
@@ -151,12 +105,6 @@
 
   // ----- camera optics and screen -----
 
-  // The page camera has no lens data, so this is only the field of view used
-  // while ARCore is not tracking. ARCore gives the real lens while it runs.
-  //
-  // The video frame can be turned on its side and can be a centre crop, so the
-  // field of view belongs to the long and short sides of the frame, not to
-  // fixed horizontal and vertical sides.
   function fieldOfView() {
     const view = state.view;
     const videoWidth = Math.max(1, Number(view.videoWidth) || 16);
@@ -182,8 +130,6 @@
     const view = state.view;
     const width = Math.max(1, Number(view.width) || 1);
     const height = Math.max(1, Number(view.height) || 1);
-    // ARCore reports the true focal length in camera picture pixels, so the
-    // guess about the lens is no longer needed while tracking runs.
     if (ar.live && ar.focalPixels > 0 && ar.imageWidth > 0 && ar.imageHeight > 0) {
       const arCover = Math.max(width / ar.imageWidth, height / ar.imageHeight);
       return ar.focalPixels * arCover;
@@ -243,36 +189,57 @@
     return true;
   }
 
-  // One ARCore frame: the camera direction, the real lens, the picture size and
-  // the height of the camera above the floor it found.
-  function setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, floorFound, tracking,
-    posEast, posNorth, posUp) {
+  function readPayload(value) {
+    if (typeof value === 'string') {
+      try {
+        return JSON.parse(value);
+      } catch (_) {
+        return null;
+      }
+    }
+    return value && typeof value === 'object' ? value : null;
+  }
+
+  // One ARCore frame, as one named message:
+  //   { matrix:[9], focal, image:[w,h], eyeHeight, floor, tracking, position:[e,n,u] }
+  // A missing field stays missing. Nothing here guesses it.
+  function setArPose(value) {
+    const payload = readPayload(value);
+    if (!payload) return false;
+
+    const matrix = payload.matrix;
     if (Array.isArray(matrix) && matrix.length === 9 && matrix.every(finite)) {
       state.matrix = matrix.map(Number);
       state.displayRotation = 0;
       state.declination = 0;
       ar.live = true;
     }
-    if (finite(focalPx) && Number(focalPx) > 0) ar.focalPixels = Number(focalPx);
-    if (finite(imageWidth) && Number(imageWidth) > 0) ar.imageWidth = Number(imageWidth);
-    if (finite(imageHeight) && Number(imageHeight) > 0) ar.imageHeight = Number(imageHeight);
-    ar.tracking = tracking === true || tracking === 'true';
 
-    // The camera height is used only when ARCore found the floor. Otherwise
-    // the old height stays, and the view says the floor is missing.
-    state.floorKnown = floorFound === true || floorFound === 'true';
-    if (state.floorKnown && finite(eyeHeight)) {
-      const value = Number(eyeHeight);
-      if (value > 0.3 && value < 2.6) state.eyeHeight = value;
+    if (finite(payload.focal) && Number(payload.focal) > 0) {
+      ar.focalPixels = Number(payload.focal);
+    }
+    const image = Array.isArray(payload.image) ? payload.image : null;
+    if (image && finite(image[0]) && Number(image[0]) > 0) ar.imageWidth = Number(image[0]);
+    if (image && finite(image[1]) && Number(image[1]) > 0) ar.imageHeight = Number(image[1]);
+
+    ar.tracking = payload.tracking === true || payload.tracking === 'true';
+
+    // The camera height is used only when ARCore found the floor.
+    state.floorKnown = payload.floor === true || payload.floor === 'true';
+    if (state.floorKnown && finite(payload.eyeHeight)) {
+      const height = Number(payload.eyeHeight);
+      if (height > 0.3 && height < 2.6) state.eyeHeight = height;
     }
 
-    if (finite(posEast) && finite(posNorth)) {
+    const position = Array.isArray(payload.position) ? payload.position : null;
+    if (position && finite(position[0]) && finite(position[1])) {
       ar.position = {
-        east: Number(posEast),
-        north: Number(posNorth),
-        up: finite(posUp) ? Number(posUp) : 0
+        east: Number(position[0]),
+        north: Number(position[1]),
+        up: finite(position[2]) ? Number(position[2]) : 0
       };
     }
+
     return ar.live;
   }
 
@@ -285,6 +252,7 @@
       ar.imageWidth = 0;
       ar.imageHeight = 0;
       ar.position = null;
+      state.floorKnown = false;
     }
     return next;
   }
@@ -301,16 +269,8 @@
   }
 
   const api = {
-    DEG,
-    METERS_PER_DEGREE_LAT,
     NEAR_PLANE_METERS,
     DEFAULT_HORIZONTAL_FOV_DEGREES,
-    DEFAULT_EYE_HEIGHT_METERS,
-    finite,
-    wrapDegrees,
-    metresPerDegreeLongitude,
-    geoToEnu,
-    enuToGeo,
     cameraBasis,
     fieldOfView,
     focalPixels,
@@ -327,18 +287,16 @@
     arPosition: () => (ar.position ? { ...ar.position } : null),
     eyeHeightMeters: () => state.eyeHeight,
     viewSize: () => ({ ...state.view }),
-    hasOrientationMatrix: () => Array.isArray(state.matrix) && state.matrix.length === 9
+    hasOrientationMatrix: () => Array.isArray(state.matrix) && state.matrix.length === 9,
+    heading: () => state.heading,
+    finite,
+    // The place conversion lives in core/geo.js. These are kept here so older
+    // view files find it where they expect it.
+    geoToEnu: geo.geoToEnu,
+    enuToGeo: geo.enuToGeo
   };
 
+  core.pose = api;
+  // Compatibility: the ground map and the 2D map still ask for WorldModel.
   window.WorldModel = api;
-
-  const tricorder = window.Tricorder || (window.Tricorder = {});
-
-  tricorder.onArPose = function (matrix, focalPx, imageWidth, imageHeight, eyeHeight, floorFound, tracking,
-    posEast, posNorth, posUp) {
-    return api.setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, floorFound, tracking,
-      posEast, posNorth, posUp);
-  };
-
-  if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

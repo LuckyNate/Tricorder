@@ -1,8 +1,8 @@
 // Modes for the detector rows: normal, mute or solo.
 //
 // This file is the only place that decides which detected devices may be
-// shown. The radar, the map view and the AR view read the shared target list,
-// and that list asks here, so every view obeys the same mode for a device.
+// shown. Every view reads the target list from core/store.js, and that list
+// asks here, so every view obeys the same mode for a device.
 //
 // A tap on a row moves it on: normal, then mute, then solo, then normal.
 // Several rows may be solo at once. While any row is solo, only solo rows are
@@ -11,7 +11,7 @@
 (() => {
   'use strict';
 
-  const tricorder = window.Tricorder || (window.Tricorder = {});
+  const core = window.TricorderCore || (window.TricorderCore = {});
 
   const modes = new Map();
   const listeners = new Set();
@@ -77,13 +77,10 @@
     });
   }
 
-  tricorder.detectorModes = {
-    modeOf,
-    nextMode,
-    setMode,
-    clear,
-    allows,
-    hasSolo,
-    onChange
-  };
+  const api = { modeOf, nextMode, setMode, clear, allows, hasSolo, onChange };
+
+  core.modes = api;
+  // Views read this name today, through the store.
+  window.Tricorder = window.Tricorder || {};
+  window.Tricorder.detectorModes = api;
 })();
