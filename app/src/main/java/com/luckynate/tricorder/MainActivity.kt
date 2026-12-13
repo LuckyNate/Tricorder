@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -29,7 +31,9 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.JavascriptInterface
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.core.location.LocationCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -78,6 +82,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
     private var lastRadioPayload: String? = null
     private var lastRadioFrameAtMs = 0L
     private val availabilityStates = HashMap<String, String>()
+    private var arCore: ArCoreController? = null
     private var pageReady = false
     private var recoveryAttempted = false
     private val pendingStatus = ArrayDeque<String>()
@@ -128,7 +133,8 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
 
         stateStore = StateStore(applicationContext)
         webView = WebView(this).apply {
-            setBackgroundColor(0xFF07110D.toInt())
+            // See-through, so the AR camera picture from ARCore shows behind it.
+            setBackgroundColor(Color.TRANSPARENT)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
@@ -174,9 +180,46 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
             settings.allowContentAccess = false
             // The AR 3D view starts the rear camera without a direct tap.
             settings.mediaPlaybackRequiresUserGesture = false
+            // The page asks for AR tracking through this one door.
+            addJavascriptInterface(ArBridge(), "TricorderAndroid")
             loadUrl("file:///android_asset/index.html")
         }
-        setContentView(webView)
+
+        arCore = ArCoreController(
+            this,
+            { latestHeadingDegrees },
+            { message -> sendStatus(message) },
+            { payload -> sendArPose(payload) },
+            { tracking ->
+                val value = if (tracking) "true" else "false"
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.Tricorder && window.Tricorder.onArSession && window.Tricorder.onArSession($value);",
+                        null
+                    )
+                }
+            }
+        )
+
+        val root = FrameLayout(this)
+        arCore?.view?.let { arView ->
+            arView.visibility = android.view.View.GONE
+            root.addView(
+                arView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        root.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(root)
 
         locationManager = getSystemService(LOCATION_SERVICE) as LocationManager
         wifiManager = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
@@ -669,6 +712,38 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
         runOnUiThread { webView.evaluateJavascript(script, null) }
     }
 
+    inner class ArBridge {
+        @JavascriptInterface
+        fun setArView(active: Boolean) {
+            runOnUiThread {
+                val controller = arCore ?: return@runOnUiThread
+                if (active) {
+                    setWindowSeeThrough(true)
+                    controller.start()
+                } else {
+                    controller.stop()
+                    setWindowSeeThrough(false)
+                }
+            }
+        }
+    }
+
+    // The AR camera picture is a surface behind this window, so the window must
+    // be see-through while AR runs.
+    private fun setWindowSeeThrough(seeThrough: Boolean) {
+        window.setBackgroundDrawable(
+            if (seeThrough) ColorDrawable(Color.TRANSPARENT) else ColorDrawable(Color.BLACK)
+        )
+    }
+
+    private fun sendArPose(payload: ArPosePayload) {
+        val matrix = payload.matrix.joinToString(",", "[", "]")
+        val script = "window.Tricorder && window.Tricorder.onArPose && window.Tricorder.onArPose(" +
+            "$matrix,${payload.focalPixels},${payload.imageWidth},${payload.imageHeight}," +
+            "${payload.eyeHeight},${payload.tracking});"
+        runOnUiThread { webView.evaluateJavascript(script, null) }
+    }
+
     private data class CameraOptics(
         val focalLengthMm: Double,
         val sensorWidthMm: Double,
@@ -757,6 +832,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        arCore?.onResume()
         checkForUpdates()
         if (pageReady) {
             handler.removeCallbacks(stateSnapshotLoop)
@@ -776,6 +852,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
 
     override fun onPause() {
         super.onPause()
+        arCore?.onPause()
         requestStateSnapshot()
         handler.removeCallbacks(stateSnapshotLoop)
         handler.removeCallbacks(sensorFrameLoop)

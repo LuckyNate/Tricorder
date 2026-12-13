@@ -53,4 +53,6 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
+    // ARCore: camera tracking and the real floor for the AR 3D view.
+    implementation("com.google.ar:core:1.42.0")
 }

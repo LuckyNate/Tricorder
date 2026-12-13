@@ -12,6 +12,23 @@
   display: none;
 }
 
+/* ARCore draws the camera picture behind the page, so this panel turns
+   see-through while tracking runs. */
+body.arCoreLive #ar3d {
+  background: transparent;
+}
+
+body.arCoreLive #ar3dFeed {
+  display: none;
+}
+
+/* The map and the sensor text sit behind this panel. Hide them while the
+   camera picture shows, so they do not cover it. */
+body.arCoreLive #map,
+body.arCoreLive #hud {
+  visibility: hidden;
+}
+
 #ar3dFeed,
 #ar3dCanvas {
   position: absolute;

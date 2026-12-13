@@ -27,6 +27,9 @@
         android:name="android.hardware.camera.any"
         android:required="false" />
     <uses-feature
+        android:name="android.hardware.camera.ar"
+        android:required="false" />
+    <uses-feature
         android:name="android.hardware.microphone"
         android:required="false" />
     <uses-feature
@@ -41,6 +44,11 @@
         android:label="Tricorder"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <!-- ARCore is optional: a phone without it keeps the sensor AR view. -->
+        <meta-data
+            android:name="com.google.ar.core"
+            android:value="optional" />
 
         <activity
             android:name=".MainActivity"

@@ -32,6 +32,17 @@
     return ((Number(value) % 360) + 360) % 360;
   }
 
+  // ARCore tracking, when the phone supports it. While it runs, it owns the
+  // camera direction and the lens, so the sensor matrix and the compass stand
+  // aside instead of fighting it.
+  const ar = {
+    live: false,
+    tracking: false,
+    focalPixels: 0,
+    imageWidth: 0,
+    imageHeight: 0
+  };
+
   const state = {
     heading: 0,
     matrix: null,
@@ -178,6 +189,13 @@
     const view = state.view;
     const width = Math.max(1, Number(view.width) || 1);
     const height = Math.max(1, Number(view.height) || 1);
+    // ARCore reports the true focal length in camera picture pixels, so the
+    // guess about the lens is no longer needed while tracking runs.
+    if (ar.live && ar.focalPixels > 0 && ar.imageWidth > 0 && ar.imageHeight > 0) {
+      const arCover = Math.max(width / ar.imageWidth, height / ar.imageHeight);
+      return ar.focalPixels * arCover;
+    }
+
     const videoWidth = Math.max(1, Number(view.videoWidth) || 16);
     const videoHeight = Math.max(1, Number(view.videoHeight) || 9);
 
@@ -217,6 +235,7 @@
   }
 
   function setOrientation(matrix, displayRotation, declinationDegrees) {
+    if (ar.live) return false;
     if (!Array.isArray(matrix) || matrix.length !== 9 || !matrix.every(finite)) return false;
     state.matrix = matrix.map(Number);
     state.displayRotation = finite(displayRotation) ? Number(displayRotation) : 0;
@@ -238,6 +257,38 @@
     if (!(focal > 0) || !(width > 0) || !(height > 0)) return false;
     state.optics = { focalLengthMm: focal, sensorWidthMm: width, sensorHeightMm: height };
     return true;
+  }
+
+  // One ARCore frame: the camera direction, the real lens, the picture size and
+  // the height of the camera above the floor it found.
+  function setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, tracking) {
+    if (Array.isArray(matrix) && matrix.length === 9 && matrix.every(finite)) {
+      state.matrix = matrix.map(Number);
+      state.displayRotation = 0;
+      state.declination = 0;
+      ar.live = true;
+    }
+    if (finite(focalPx) && Number(focalPx) > 0) ar.focalPixels = Number(focalPx);
+    if (finite(imageWidth) && Number(imageWidth) > 0) ar.imageWidth = Number(imageWidth);
+    if (finite(imageHeight) && Number(imageHeight) > 0) ar.imageHeight = Number(imageHeight);
+    ar.tracking = tracking === true || tracking === 'true';
+    if (finite(eyeHeight)) {
+      const value = Number(eyeHeight);
+      if (value > 0.8 && value < 2.4) state.eyeHeight = value;
+    }
+    return ar.live;
+  }
+
+  function setArSession(active) {
+    const next = active === true || active === 'true';
+    if (!next) {
+      ar.live = false;
+      ar.tracking = false;
+      ar.focalPixels = 0;
+      ar.imageWidth = 0;
+      ar.imageHeight = 0;
+    }
+    return next;
   }
 
   function setView(view) {
@@ -271,6 +322,10 @@
     setEyeHeight,
     setCameraOptics,
     setView,
+    setArPose,
+    setArSession,
+    isArLive: () => ar.live,
+    isArTracking: () => ar.tracking,
     eyeHeightMeters: () => state.eyeHeight,
     viewSize: () => ({ ...state.view }),
     hasOrientationMatrix: () => Array.isArray(state.matrix) && state.matrix.length === 9
@@ -282,6 +337,10 @@
   const tricorder = window.Tricorder || (window.Tricorder = {});
   tricorder.onCameraOptics = function (focalLengthMm, sensorWidthMm, sensorHeightMm) {
     return api.setCameraOptics(focalLengthMm, sensorWidthMm, sensorHeightMm);
+  };
+
+  tricorder.onArPose = function (matrix, focalPx, imageWidth, imageHeight, eyeHeight, tracking) {
+    return api.setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, tracking);
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

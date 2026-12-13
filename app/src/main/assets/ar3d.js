@@ -34,6 +34,13 @@
 
   let groundMap = null;
 
+  // ARCore runs on the native side and owns the camera. While it tracks, this
+  // view draws its overlays and leaves the picture alone.
+  let arLive = false;
+  let arArmed = false;
+  let arFallbackTimer = null;
+  const AR_FALLBACK_MS = 9000;
+
   let panel = null;
   let video = null;
   let canvas = null;
@@ -64,6 +71,11 @@
 
   function setEmptyText() {
     if (!empty) return;
+    if (arArmed && !WorldModel.isArLive()) {
+      empty.hidden = false;
+      empty.textContent = 'Starting AR tracking';
+      return;
+    }
     if (cameraState === 'starting') {
       empty.hidden = false;
       empty.textContent = 'Starting camera';
@@ -100,7 +112,7 @@
   }
 
   async function startCamera() {
-    if (!video) return;
+    if (!video || arLive) return;
     if (stream || cameraState === 'starting') return;
 
     cameraState = 'starting';
@@ -422,6 +434,73 @@
     window.requestAnimationFrame(tick);
   }
 
+  // ARCore needs a moment to start tracking. If it never does, fall back to the
+  // page's own camera stream so the view is not left empty.
+  function armArFallback() {
+    if (arFallbackTimer) clearTimeout(arFallbackTimer);
+    arFallbackTimer = setTimeout(() => {
+      arFallbackTimer = null;
+      if (WorldModel.isArLive()) return;
+      arArmed = false;
+      arLive = false;
+      document.body.classList.remove('arCoreLive');
+      if (window.TricorderAndroid) {
+        try { window.TricorderAndroid.setArView(false); } catch (_) {}
+      }
+      startCamera();
+      setEmptyText();
+    }, AR_FALLBACK_MS);
+  }
+
+  function requestAr() {
+    const bridge = window.TricorderAndroid;
+    if (!bridge || typeof bridge.setArView !== 'function') return false;
+    arArmed = true;
+    try {
+      bridge.setArView(true);
+    } catch (_) {
+      arArmed = false;
+      return false;
+    }
+    armArFallback();
+    return true;
+  }
+
+  function releaseAr() {
+    arArmed = false;
+    if (arFallbackTimer) {
+      clearTimeout(arFallbackTimer);
+      arFallbackTimer = null;
+    }
+    if (window.TricorderAndroid && typeof window.TricorderAndroid.setArView === 'function') {
+      try { window.TricorderAndroid.setArView(false); } catch (_) {}
+    }
+  }
+
+  tricorder.onArSession = function (live) {
+    const next = live === true || live === 'true';
+    WorldModel.setArSession(next);
+    arLive = next;
+    document.body.classList.toggle('arCoreLive', next);
+    if (next) {
+      arArmed = true;
+      if (arFallbackTimer) {
+        clearTimeout(arFallbackTimer);
+        arFallbackTimer = null;
+      }
+      stopCamera();
+    } else {
+      // AR is not running: use the page's own camera picture again.
+      arArmed = false;
+      if (arFallbackTimer) {
+        clearTimeout(arFallbackTimer);
+        arFallbackTimer = null;
+      }
+      if (running) startCamera();
+    }
+    setEmptyText();
+  };
+
   function onViewChange(name) {
     const active = name === 'ar3d';
     // The view bar hides the radar and detector panels itself; this panel
@@ -431,9 +510,11 @@
     if (groundMap) groundMap.setActive(active);
     if (active) {
       syncControls();
-      startCamera();
+      const armed = requestAr();
+      if (!armed) startCamera();
       startLoop();
     } else {
+      releaseAr();
       stopCamera();
     }
   }
