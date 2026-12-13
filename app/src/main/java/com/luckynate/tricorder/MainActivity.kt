@@ -768,7 +768,8 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
         val matrix = payload.matrix.joinToString(",", "[", "]")
         val script = "window.Tricorder && window.Tricorder.onArPose && window.Tricorder.onArPose(" +
             "$matrix,${payload.focalPixels},${payload.imageWidth},${payload.imageHeight}," +
-            "${payload.eyeHeight},${payload.floorFound},${payload.tracking});"
+            "${payload.eyeHeight},${payload.floorFound},${payload.tracking}," +
+            "${payload.posEast},${payload.posNorth},${payload.posUp});"
         runOnUiThread { webView.evaluateJavascript(script, null) }
     }
 

@@ -71,6 +71,10 @@
   // to answer when two mirror-image places fit equally well.
   function solve(samples) {
     if (!Array.isArray(samples) || samples.length < MIN_SOLVE_SAMPLES) return null;
+    if (samples.some(sample => finite(sample.z))) {
+      const full = solve3d(samples);
+      if (full) return full;
+    }
 
     let span = 0;
     let axisA = samples[0];
@@ -157,6 +161,126 @@
     return {
       x: best.x,
       y: best.y,
+      sigma: Math.max(2, Math.min(60, spread * 0.8)),
+      cost: best.cost
+    };
+  }
+
+  // Full three-dimension solve: east, north and up. It runs when the samples
+  // carry a height, which needs ARCore: the phone's own motion is then good to
+  // a centimetre, so a small wave of the hand is a real baseline in all three
+  // axes. Without a height the flat solve above runs instead.
+  function solve3d(samples) {
+    if (!Array.isArray(samples) || samples.length < MIN_SOLVE_SAMPLES) return null;
+
+    let span = 0;
+    let maxDistance = 0;
+    let maxSigma = 0;
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+    let count = 0;
+    let lowZ = Infinity;
+    let highZ = -Infinity;
+
+    for (let i = 0; i < samples.length; i += 1) {
+      const a = samples[i];
+      if (!finite(a.z)) continue;
+      count += 1;
+      sumX += a.x;
+      sumY += a.y;
+      sumZ += a.z;
+      maxDistance = Math.max(maxDistance, a.d);
+      maxSigma = Math.max(maxSigma, a.s);
+      lowZ = Math.min(lowZ, a.z);
+      highZ = Math.max(highZ, a.z);
+      for (let j = i + 1; j < samples.length; j += 1) {
+        const b = samples[j];
+        if (!finite(b.z)) continue;
+        const apart = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+        if (apart > span) span = apart;
+      }
+    }
+
+    if (count < MIN_SOLVE_SAMPLES) return null;
+    // ARCore places each sample to a centimetre, so a short wave of the hand
+    // is a real baseline. The readings still decide what the height is worth.
+    if (span < 1.5) return null;
+
+    const centre = { x: sumX / count, y: sumY / count, z: sumZ / count };
+    const half = maxDistance + maxSigma * 3 + 10;
+    const step = Math.max(1, Math.min(6, (half * 2) / 32));
+
+    function cost(x, y, z) {
+      let total = 0;
+      for (let i = 0; i < samples.length; i += 1) {
+        const sample = samples[i];
+        if (!finite(sample.z)) continue;
+        const predicted = Math.hypot(x - sample.x, y - sample.y, z - sample.z);
+        const residual = (predicted - sample.d) / sample.s;
+        total += residual * residual;
+      }
+      return total;
+    }
+
+    let best = null;
+    let spread = 0;
+    for (let x = centre.x - half; x <= centre.x + half; x += step) {
+      for (let y = centre.y - half; y <= centre.y + half; y += step) {
+        for (let z = centre.z - half; z <= centre.z + half; z += step) {
+          const value = cost(x, y, z);
+          if (!best || value < best.cost) {
+            best = { x, y, z, cost: value };
+          } else if (value <= best.cost + 2.25) {
+            spread = Math.max(spread, Math.hypot(x - best.x, y - best.y, z - best.z));
+          }
+        }
+      }
+    }
+    if (!best) return null;
+
+    const fineStep = step / 6;
+    const coarse = { x: best.x, y: best.y, z: best.z };
+    for (let x = coarse.x - step; x <= coarse.x + step; x += fineStep) {
+      for (let y = coarse.y - step; y <= coarse.y + step; y += fineStep) {
+        for (let z = coarse.z - step; z <= coarse.z + step; z += fineStep) {
+          const value = cost(x, y, z);
+          if (value < best.cost) best = { x, y, z, cost: value };
+        }
+      }
+    }
+
+    if (best.cost / count > MAX_SOLVE_RESIDUAL) return null;
+
+    // How well the readings pin the height. Move the answer up and down by two
+    // metres and see how much worse it scores; a flat curve means the readings
+    // do not see the height at all.
+    const up = cost(best.x, best.y, best.z + 2);
+    const down = cost(best.x, best.y, best.z - 2);
+    const worst = Math.max(up - best.cost, down - best.cost, 0.001);
+    // The score grows by about (offset / error)^2 away from the answer, so this
+    // turns a two metre probe into the height error. One frame of a radio
+    // reading is worth a metre at best, so the error never goes below that.
+    const zSigma = Math.min(99, Math.max(1, 2 / Math.sqrt(worst)));
+
+    // The same height above the samples and the same height below them often
+    // score the same, because ranges are the same both ways. When they do, the
+    // height is not known: report none rather than a coin toss.
+    const mirrorCost = cost(best.x, best.y, 2 * (sumZ / count) - best.z);
+    const mirrored = mirrorCost - best.cost < MIRROR_MARGIN;
+
+    // A height is reported only when the samples changed height by a real
+    // amount, the readings pin it, and the mirror is clearly worse.
+    const verticalSpan = highZ - lowZ;
+    const zKnown = verticalSpan >= 0.4 && zSigma <= 2 && !mirrored;
+
+    return {
+      x: best.x,
+      y: best.y,
+      z: zKnown ? best.z : null,
+      zKnown,
+      zSigma: Math.round(zSigma * 10) / 10,
+      zSpread: verticalSpan,
       sigma: Math.max(2, Math.min(60, spread * 0.8)),
       cost: best.cost
     };
@@ -274,16 +398,34 @@
     const sigma = Math.max(MIN_ESTIMATE_SIGMA, Math.min(120, Number(candidate.sigma)));
     const now = Date.now();
     const existing = target.estimate;
+    const candidateZ = finite(candidate.z) ? Number(candidate.z) : null;
+    const candidateZSigma = finite(candidate.zSigma) ? Number(candidate.zSigma) : null;
 
     if (!existing || now - existing.updatedAt > ESTIMATE_RESET_MS) {
-      target.estimate = { x: candidate.x, y: candidate.y, sigma, updatedAt: now, samples: 1 };
+      target.estimate = {
+        x: candidate.x,
+        y: candidate.y,
+        z: candidateZ,
+        zSigma: candidateZSigma,
+        sigma,
+        updatedAt: now,
+        samples: 1
+      };
       return;
     }
 
     const gap = Math.hypot(candidate.x - existing.x, candidate.y - existing.y);
     if (gap > existing.sigma * 2.5 + sigma) {
       if (sigma < existing.sigma * 0.5) {
-        target.estimate = { x: candidate.x, y: candidate.y, sigma, updatedAt: now, samples: 1 };
+        target.estimate = {
+          x: candidate.x,
+          y: candidate.y,
+          z: candidateZ,
+          zSigma: candidateZSigma,
+          sigma,
+          updatedAt: now,
+          samples: 1
+        };
       }
       return;
     }
@@ -295,9 +437,22 @@
     // Frames of the same measurement are not independent evidence, so the spread
     // may tighten with averaging but never below half of one frame's spread.
     const floor = Math.max(MIN_ESTIMATE_SIGMA, sigma * 0.5);
+    let z = null;
+    if (candidateZ != null && finite(existing.z)) {
+      z = (Number(existing.z) * weightExisting + candidateZ * weightNew) / weightTotal;
+    } else if (candidateZ != null) {
+      z = candidateZ;
+    } else if (finite(existing.z)) {
+      z = Number(existing.z);
+    }
+
+    const zSigmas = [existing.zSigma, candidateZSigma].filter(value => finite(value) && Number(value) > 0);
+
     target.estimate = {
       x: (existing.x * weightExisting + candidate.x * weightNew) / weightTotal,
       y: (existing.y * weightExisting + candidate.y * weightNew) / weightTotal,
+      z,
+      zSigma: zSigmas.length ? Math.min.apply(null, zSigmas.map(Number)) : null,
       sigma: Math.max(floor, Math.min(existing.sigma, fused)),
       updatedAt: now,
       samples: (existing.samples || 1) + 1
@@ -329,6 +484,37 @@
 
   function header(value) {
     return String(value == null ? '' : value).trim();
+  }
+
+  // Where the phone stood for this reading. In AR the camera's own motion is
+  // good to a centimetre, so a small wave of the hand moves the sample in all
+  // three axes. That is the baseline the height solve needs. Outside AR the
+  // GPS position is all there is, and it has no height.
+  let arAnchor = null;
+
+  function samplePosition() {
+    const world = typeof window === 'undefined' ? null : window.WorldModel;
+    const gps = (pose.latitude != null && pose.longitude != null)
+      ? toEnu(pose.latitude, pose.longitude, origin)
+      : null;
+
+    const arLive = Boolean(world && typeof world.isArLive === 'function' && world.isArLive());
+    const place = arLive && typeof world.arPosition === 'function' ? world.arPosition() : null;
+    if (!place) {
+      arAnchor = null;
+      return gps ? { x: gps.x, y: gps.y, z: null } : null;
+    }
+
+    if (!arAnchor) {
+      arAnchor = gps ? { x: gps.x - place.east, y: gps.y - place.north } : { x: 0, y: 0 };
+    }
+
+    const floorKnown = typeof world.hasFloor === 'function' && world.hasFloor();
+    return {
+      x: arAnchor.x + place.east,
+      y: arAnchor.y + place.north,
+      z: floorKnown ? world.eyeHeightMeters() : null
+    };
   }
 
   function observe(kind, id, name, rssi, txPower, sampleTime) {
@@ -370,8 +556,8 @@
       target.bearing = solveBearing(target);
     }
 
-    if (pose.latitude != null && pose.longitude != null) {
-      const position = toEnu(pose.latitude, pose.longitude, origin);
+    {
+      const position = samplePosition();
       const ordered = Number(sampleTime) || 0;
       if (position && ordered >= target.lastSampleTime) {
         target.lastSampleTime = ordered;
@@ -380,6 +566,7 @@
           target.samples.push({
             x: position.x,
             y: position.y,
+            z: position.z,
             d: distance,
             s: target.sigma,
             t: ordered
@@ -478,6 +665,8 @@
     if (!target.estimate || pose.latitude == null) return null;
     const here = toEnu(pose.latitude, pose.longitude, origin);
     if (!here) return null;
+    const height = finite(target.estimate.z) ? Number(target.estimate.z) : null;
+    const heightSigma = finite(target.estimate.zSigma) ? Number(target.estimate.zSigma) : null;
     const dx = target.estimate.x - here.x;
     const dy = target.estimate.y - here.y;
     return {
@@ -485,7 +674,9 @@
       dy,
       distance: Math.hypot(dx, dy),
       bearing: ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360,
-      sigma: target.estimate.sigma
+      sigma: target.estimate.sigma,
+      height,
+      heightSigma
     };
   }
 

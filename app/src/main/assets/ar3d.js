@@ -221,9 +221,13 @@
 
   function drawTarget(target, local, width, height, ratio, opacity) {
     const radians = local.bearing * DEG;
+    const eye = WorldModel.eyeHeightMeters();
+    // A solved height puts the marker on the device itself. Without one the
+    // marker stays on the floor under it, and says so in its label.
+    const solved = finite(local.height) ? Number(local.height) : null;
     const point = {
       x: Math.sin(radians) * local.distance,
-      y: -WorldModel.eyeHeightMeters(),
+      y: solved == null ? -eye : solved - eye,
       z: Math.cos(radians) * local.distance
     };
 
@@ -256,7 +260,11 @@
     context.fill();
 
     const label = `${target.name}`;
-    const meta = `${Math.round(local.distance)} m · ±${Math.round(local.sigma)} m`;
+    const upSigma = finite(local.heightSigma) ? Number(local.heightSigma) : null;
+    const meta = solved == null
+      ? `${Math.round(local.distance)} m · ±${Math.round(local.sigma)} m · on floor`
+      : `${Math.round(local.distance)} m · ±${Math.round(local.sigma)} m · ${solved.toFixed(1)} m up` +
+        (upSigma == null ? '' : ` ±${upSigma.toFixed(1)} m`);
 
     context.font = `${Math.round(12 * ratio)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     context.textAlign = 'center';

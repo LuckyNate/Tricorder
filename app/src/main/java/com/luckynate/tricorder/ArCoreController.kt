@@ -35,7 +35,12 @@ class ArPosePayload(
     // Camera height above the floor plane ARCore found. Zero when it has none.
     val eyeHeight: Float,
     val floorFound: Boolean,
-    val tracking: Boolean
+    val tracking: Boolean,
+    // Where the camera is now, in metres east, north and up from the place AR
+    // started. ARCore keeps this to about a centimetre while the phone moves.
+    val posEast: Float,
+    val posNorth: Float,
+    val posUp: Float
 )
 
 // ARCore tracking for the AR 3D view.
@@ -257,6 +262,10 @@ class ArCoreController(
         val floor = floorY
         val eyeHeight = if (floor != null) (pose.translation[1] - floor).coerceIn(0.3f, 2.6f) else 0f
 
+        // The camera's place in the same east, north, up frame as the markers.
+        val translation = pose.translation
+        val place = toEnu(floatArrayOf(translation[0], translation[1], translation[2]), offset)
+
         onPose(
             ArPosePayload(
                 orientationMatrix(pose, offset),
@@ -265,7 +274,10 @@ class ArCoreController(
                 size?.getOrNull(1) ?: 0,
                 eyeHeight,
                 floor != null,
-                true
+                true,
+                place[0],
+                place[1],
+                place[2]
             )
         )
     }
