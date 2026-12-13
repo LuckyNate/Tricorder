@@ -49,6 +49,8 @@
     displayRotation: 0,
     declination: 0,
     eyeHeight: DEFAULT_EYE_HEIGHT_METERS,
+    // True only when ARCore found a floor plane, so the height is measured.
+    floorKnown: false,
     view: { width: 1, height: 1, videoWidth: 16, videoHeight: 9 }
   };
 
@@ -239,7 +241,7 @@
 
   // One ARCore frame: the camera direction, the real lens, the picture size and
   // the height of the camera above the floor it found.
-  function setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, tracking) {
+  function setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, floorFound, tracking) {
     if (Array.isArray(matrix) && matrix.length === 9 && matrix.every(finite)) {
       state.matrix = matrix.map(Number);
       state.displayRotation = 0;
@@ -250,9 +252,13 @@
     if (finite(imageWidth) && Number(imageWidth) > 0) ar.imageWidth = Number(imageWidth);
     if (finite(imageHeight) && Number(imageHeight) > 0) ar.imageHeight = Number(imageHeight);
     ar.tracking = tracking === true || tracking === 'true';
-    if (finite(eyeHeight)) {
+
+    // The camera height is used only when ARCore found the floor. Otherwise
+    // the old height stays, and the view says the floor is missing.
+    state.floorKnown = floorFound === true || floorFound === 'true';
+    if (state.floorKnown && finite(eyeHeight)) {
       const value = Number(eyeHeight);
-      if (value > 0.8 && value < 2.4) state.eyeHeight = value;
+      if (value > 0.3 && value < 2.6) state.eyeHeight = value;
     }
     return ar.live;
   }
@@ -303,6 +309,7 @@
     setArSession,
     isArLive: () => ar.live,
     isArTracking: () => ar.tracking,
+    hasFloor: () => state.floorKnown,
     eyeHeightMeters: () => state.eyeHeight,
     viewSize: () => ({ ...state.view }),
     hasOrientationMatrix: () => Array.isArray(state.matrix) && state.matrix.length === 9
@@ -312,8 +319,8 @@
 
   const tricorder = window.Tricorder || (window.Tricorder = {});
 
-  tricorder.onArPose = function (matrix, focalPx, imageWidth, imageHeight, eyeHeight, tracking) {
-    return api.setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, tracking);
+  tricorder.onArPose = function (matrix, focalPx, imageWidth, imageHeight, eyeHeight, floorFound, tracking) {
+    return api.setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, floorFound, tracking);
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

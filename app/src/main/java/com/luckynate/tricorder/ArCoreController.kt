@@ -32,7 +32,9 @@ class ArPosePayload(
     val focalPixels: Float,
     val imageWidth: Int,
     val imageHeight: Int,
+    // Camera height above the floor plane ARCore found. Zero when it has none.
     val eyeHeight: Float,
+    val floorFound: Boolean,
     val tracking: Boolean
 )
 
@@ -246,7 +248,11 @@ class ArCoreController(
         }
         val focal = intrinsics?.focalLength?.getOrNull(0) ?: 0f
         val size = intrinsics?.imageDimensions
-        val eyeHeight = floorY?.let { pose.translation[1] - it } ?: 1.6f
+
+        // The height comes from ARCore alone: the camera pose above the floor
+        // plane it found. With no floor there is no height, and no guess.
+        val floor = floorY
+        val eyeHeight = if (floor != null) (pose.translation[1] - floor).coerceIn(0.3f, 2.6f) else 0f
 
         onPose(
             ArPosePayload(
@@ -254,7 +260,8 @@ class ArCoreController(
                 focal,
                 size?.getOrNull(0) ?: 0,
                 size?.getOrNull(1) ?: 0,
-                eyeHeight.coerceIn(0.8f, 2.4f),
+                eyeHeight,
+                floor != null,
                 true
             )
         )

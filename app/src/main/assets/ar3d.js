@@ -71,6 +71,13 @@
 
   function setEmptyText() {
     if (!empty) return;
+    // The ground and the markers sit on the floor ARCore finds. Without it the
+    // height would be a guess, so the view says what is missing.
+    if (WorldModel.isArLive() && !WorldModel.hasFloor()) {
+      empty.hidden = false;
+      empty.textContent = 'Move the phone to find the floor';
+      return;
+    }
     if (arArmed && !WorldModel.isArLive()) {
       empty.hidden = false;
       empty.textContent = 'Starting AR tracking';
@@ -328,11 +335,17 @@
       videoHeight: video ? video.videoHeight : 0
     });
 
+    // Everything on the ground needs the measured floor height.
+    const floorReady = !WorldModel.isArLive() || WorldModel.hasFloor();
+
     drawHorizon(width, ratio);
 
     if (groundMap) {
-      groundMap.update(shared.pose && shared.pose.latitude, shared.pose && shared.pose.longitude);
-      groundMap.render(performance.now());
+      groundMap.setActive(floorReady);
+      if (floorReady) {
+        groundMap.update(shared.pose && shared.pose.latitude, shared.pose && shared.pose.longitude);
+        groundMap.render(performance.now());
+      }
     }
 
     // No range limit here: the 3D view has room for every target it can place.
@@ -350,12 +363,14 @@
     placeable.sort((a, b) => b.local.distance - a.local.distance);
 
     let drawn = 0;
-    placeable.forEach(entry => {
-      const opacity = shared.ageOpacity(entry.target);
-      if (drawTarget(entry.target, entry.local, width, height, ratio, opacity)) {
-        drawn += 1;
-      }
-    });
+    if (floorReady) {
+      placeable.forEach(entry => {
+        const opacity = shared.ageOpacity(entry.target);
+        if (drawTarget(entry.target, entry.local, width, height, ratio, opacity)) {
+          drawn += 1;
+        }
+      });
+    }
 
     if (count) {
       const parts = [`${rows.length} target${rows.length === 1 ? '' : 's'}`];
