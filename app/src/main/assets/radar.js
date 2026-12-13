@@ -524,9 +524,13 @@
 
   function visibleTargets() {
     prune();
+    // One mode per device, owned by detector-modes.js. Every view reads this
+    // list, so a muted device leaves the radar, the map and the AR view.
+    const modes = tricorder.detectorModes;
     const list = [];
     targets.forEach(target => {
       if (!state.layers[target.kind]) return;
+      if (modes && typeof modes.allows === 'function' && !modes.allows(target.key)) return;
       list.push(target);
     });
     list.sort((a, b) => {

@@ -351,9 +351,24 @@
       return;
     }
 
+    const modes = window.Tricorder && window.Tricorder.detectorModes;
+
     shown.forEach(item => {
+      const mode = modes ? modes.modeOf(item.key) : 'normal';
       const card = document.createElement('div');
-      card.className = 'detCard';
+      card.className = 'detCard' +
+        (mode === 'mute' ? ' detMuted' : mode === 'solo' ? ' detSolo' : '');
+      card.dataset.key = item.key;
+      card.setAttribute('role', 'button');
+      card.setAttribute('aria-label', `${item.title}: ${mode}`);
+
+      // One tap moves the row on: mute, then solo, then normal.
+      if (modes) {
+        card.addEventListener('click', () => {
+          modes.nextMode(item.key);
+          render();
+        });
+      }
 
       const dot = document.createElement('span');
       dot.className = 'detDot';
@@ -379,8 +394,12 @@
       parts.push(item.address);
       meta.textContent = parts.join(' · ');
 
+      const badge = document.createElement('span');
+      badge.className = 'detMode';
+      badge.textContent = mode === 'normal' ? '' : mode;
+
       body.append(title, subtitle, meta);
-      card.append(dot, body);
+      card.append(dot, body, badge);
 
       list.append(card);
     });
@@ -441,6 +460,15 @@
         });
         filters.append(button);
       });
+    }
+
+    // The three-way tap is invisible, so the row of controls says what it does.
+    const top = doc.getElementById('detectorTop');
+    if (top) {
+      const hint = doc.createElement('div');
+      hint.id = 'detectorHint';
+      hint.textContent = 'Touch a row: mute, then solo, then normal.';
+      top.append(hint);
     }
 
     syncFilters();
