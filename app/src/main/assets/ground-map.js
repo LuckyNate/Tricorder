@@ -19,8 +19,8 @@
 
   const DEG = Math.PI / 180;
   const TILE_ZOOM = 19;
-  // Four tiles around the phone: 2 across, 2 down.
-  const TILE_SPAN = 2;
+  // Sixteen tiles around the phone: 4 across, 4 down.
+  const TILE_SPAN = 4;
   const TILE_PIXELS = 256;
   const TILE_URL = 'https://tile.openstreetmap.org';
   const GROUND_OPACITY = 0.75;
@@ -64,13 +64,18 @@
       this.onTile = null;
     }
 
-    // The four tiles follow the phone: the block is the 2 x 2 block nearest it.
+    // The phone's own tile sits in the middle of the block, one tile back from
+    // the front. The two spare rows and columns go to the side the phone faces,
+    // so the far ground lies ahead of the eye instead of behind it.
     blockOf(latitude, longitude) {
       const zoom = TILE_ZOOM;
+      const tileX = Math.floor(tileXf(longitude, zoom));
+      const tileY = Math.floor(tileYf(latitude, zoom));
+      const forward = WorldModel.cameraBasis().forward;
       return {
         zoom,
-        startX: Math.round(tileXf(longitude, zoom)) - 1,
-        startY: Math.round(tileYf(latitude, zoom)) - 1
+        startX: forward.x < 0 ? tileX - 2 : tileX - 1,
+        startY: forward.z > 0 ? tileY - 2 : tileY - 1
       };
     }
 
