@@ -196,7 +196,8 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
                         null
                     )
                 }
-            }
+            },
+            { heading, offset -> sendArCalibration(heading, offset) }
         )
 
         val root = FrameLayout(this)
@@ -753,6 +754,14 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
         window.setBackgroundDrawable(
             if (seeThrough) ColorDrawable(Color.TRANSPARENT) else ColorDrawable(Color.BLACK)
         )
+    }
+
+    // The compass heading and the AR start offset, so the view can show what
+    // the world was turned by.
+    private fun sendArCalibration(heading: Float, offset: Float) {
+        val script = "window.Tricorder && window.Tricorder.onArCalibration && " +
+            "window.Tricorder.onArCalibration($heading,$offset);"
+        runOnUiThread { webView.evaluateJavascript(script, null) }
     }
 
     private fun sendArPose(payload: ArPosePayload) {

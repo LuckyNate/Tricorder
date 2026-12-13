@@ -492,6 +492,36 @@
     }
   }
 
+  // The compass heading and the angle the AR world was turned by. One look at
+  // this line tells whether the start direction was taken well.
+  let arCalibration = null;
+
+  function renderCalibration() {
+    if (!top) return;
+    let line = document.getElementById('ar3dCalibration');
+    if (!arCalibration) {
+      if (line) line.remove();
+      return;
+    }
+    if (!line) {
+      line = document.createElement('div');
+      line.id = 'ar3dCalibration';
+      top.append(line);
+    }
+    const heading = Math.round(((arCalibration.heading % 360) + 360) % 360);
+    const offset = Math.round(((arCalibration.offset % 360) + 360) % 360);
+    line.textContent = `Compass ${heading}\u00b0 \u00b7 AR start turned ${offset}\u00b0`;
+  }
+
+  tricorder.onArCalibration = function (heading, offset) {
+    const h = Number(heading);
+    const o = Number(offset);
+    if (!Number.isFinite(h) || !Number.isFinite(o)) return false;
+    arCalibration = { heading: h, offset: o };
+    renderCalibration();
+    return true;
+  };
+
   tricorder.onArSession = function (live) {
     const next = live === true || live === 'true';
     WorldModel.setArSession(next);

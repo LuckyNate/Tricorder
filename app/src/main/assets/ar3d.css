@@ -12,6 +12,14 @@
   display: none;
 }
 
+/* The start direction of the AR world, shown so it can be checked. */
+#ar3dCalibration {
+  width: 100%;
+  font-size: 11px;
+  opacity: 0.8;
+  color: #bde9d1;
+}
+
 /* ARCore draws the camera picture behind the page, so this panel turns
    see-through while tracking runs. */
 body.arCoreLive #ar3d {

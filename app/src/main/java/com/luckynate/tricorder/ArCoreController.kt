@@ -52,7 +52,8 @@ class ArCoreController(
     private val headingDegrees: () -> Float?,
     private val onStatus: (String) -> Unit,
     private val onPose: (ArPosePayload) -> Unit,
-    private val onTrackingChanged: (Boolean) -> Unit
+    private val onTrackingChanged: (Boolean) -> Unit,
+    private val onCalibration: (heading: Float, offset: Float) -> Unit
 ) : GLSurfaceView.Renderer {
 
     val view = GLSurfaceView(activity)
@@ -64,6 +65,7 @@ class ArCoreController(
     private var trackingSent = false
     private var floorY: Float? = null
     private var yawOffsetDegrees: Float? = null
+    private var levelPrompted = false
     private var lastSendNanos = 0L
 
     init {
@@ -106,6 +108,7 @@ class ArCoreController(
         running = true
         floorY = null
         yawOffsetDegrees = null
+        levelPrompted = false
         lastSendNanos = 0L
     }
 
@@ -280,13 +283,27 @@ class ArCoreController(
 
     // The AR world starts at whatever direction the phone faced. Turn it once,
     // at the start, so its north matches the compass north.
+    //
+    // The take is made only while the phone is close to level. A compass on a
+    // tipped phone reports the top of the phone, not the way the camera looks,
+    // so a tipped take turns the whole AR world by the wrong angle.
     private fun yawOffset(pose: Pose): Float? {
         yawOffsetDegrees?.let { return it }
-        val heading = headingDegrees() ?: return null
+        val heading = headingDegrees()
         val forward = rotate(pose, 0f, 0f, -1f)
+        val tipped = kotlin.math.abs(forward[1]) > 0.26f
+        if (heading == null || tipped) {
+            if (!levelPrompted) {
+                levelPrompted = true
+                onStatus("Hold the phone level to set the direction")
+            }
+            return null
+        }
+
         val arBearing = Math.toDegrees(atan2(forward[0], -forward[2]).toDouble()).toFloat()
         val offset = ((arBearing - heading) % 360f + 360f) % 360f
         yawOffsetDegrees = offset
+        onCalibration(heading, offset)
         return offset
     }
 
