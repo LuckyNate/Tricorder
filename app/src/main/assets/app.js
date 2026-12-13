@@ -55,6 +55,16 @@
   const MAX_REASONABLE_HEIGHT_ABOVE_GROUND_METERS = 180;
   const TERRAIN_SOURCE_ID = 'tricorder-terrain';
   const TERRAIN_SAMPLE_ZOOM = 14;
+  const DETECTION_SOURCE_ID = 'tricorder-detections';
+  const DETECTION_RING_SOURCE_ID = 'tricorder-detection-rings';
+  const DETECTION_HALO_LAYER_ID = 'tricorder-detection-halo';
+  const DETECTION_SYNC_MS = 400;
+  const DETECTION_RING_POINTS = 48;
+  const DETECTION_HALO_MAX_PX = 160;
+  const METERS_PER_DEGREE = 111320;
+  const EARTH_RADIUS_METERS = 6371000;
+  const WEB_MERCATOR_CIRCUMFERENCE_METERS = 40075016.686;
+  const MAX_WEB_MERCATOR_ZOOM = 22;
 
   let map = null;
   let terrainSampler = null;
@@ -68,6 +78,8 @@
   let lastGroundElevation = null;
   let pinchStartDistance = null;
   let pinchStartZoom = null;
+  let detectionTimer = null;
+  let mapViewActive = true;
 
   // Number(null) and Number('') are both 0, so a missing value must be rejected
   // before the number check. Otherwise "unknown" reads as a real measurement.
@@ -365,6 +377,154 @@
     if (!phoneMarker.getElement().parentNode) phoneMarker.addTo(map);
   }
 
+  // ----- detections on the map view -----
+
+  // The Radar view keeps the target state. The map reads that state instead of
+  // building a second location model, so both views show the same detections.
+  function sharedTargets() {
+    const tricorder = window.Tricorder;
+    const shared = tricorder && tricorder.radarShared;
+    if (!shared || typeof shared.relativeToPhone !== 'function') return null;
+    if (typeof shared.visibleTargets !== 'function') return null;
+    if (typeof shared.pose !== 'object' || !shared.pose) return null;
+    if (!finite(shared.pose.latitude) || !finite(shared.pose.longitude)) return null;
+    return shared;
+  }
+
+  // MapLibre counts 512 pixel tiles, so one screen pixel covers this much ground.
+  function metersPerPixel(latitude) {
+    const zoom = currentZoom();
+    if (!finite(zoom) || !finite(latitude)) return null;
+    const clamped = Math.max(0, Math.min(MAX_WEB_MERCATOR_ZOOM, zoom));
+    return (
+      WEB_MERCATOR_CIRCUMFERENCE_METERS * Math.cos((Number(latitude) * Math.PI) / 180)
+    ) / (512 * Math.pow(2, clamped));
+  }
+
+  function longitudeScale(latitude) {
+    return METERS_PER_DEGREE * Math.cos((Number(latitude) * Math.PI) / 180);
+  }
+
+  // A ring of possible places, used when range is known but the direction is not.
+  function ringCoordinates(latitude, longitude, radiusMeters) {
+    const coordinates = [];
+    const latitudeRadians = (Number(latitude) * Math.PI) / 180;
+    const longitudeRadians = (Number(longitude) * Math.PI) / 180;
+    const angular = Number(radiusMeters) / EARTH_RADIUS_METERS;
+
+    for (let i = 0; i <= DETECTION_RING_POINTS; i += 1) {
+      const bearing = (i / DETECTION_RING_POINTS) * Math.PI * 2;
+      const pointLatitude = Math.asin(
+        Math.sin(latitudeRadians) * Math.cos(angular) +
+        Math.cos(latitudeRadians) * Math.sin(angular) * Math.cos(bearing)
+      );
+      const pointLongitude = longitudeRadians + Math.atan2(
+        Math.sin(bearing) * Math.sin(angular) * Math.cos(latitudeRadians),
+        Math.cos(angular) - Math.sin(latitudeRadians) * Math.sin(pointLatitude)
+      );
+      coordinates.push([
+        ((pointLongitude * 180) / Math.PI),
+        ((pointLatitude * 180) / Math.PI)
+      ]);
+    }
+
+    return coordinates;
+  }
+
+  // The spread grows with distance on screen, so the halo shows real uncertainty.
+  function updateDetectionSpread() {
+    if (!map || typeof map.setPaintProperty !== 'function') return;
+    const shared = sharedTargets();
+    const latitude = shared
+      ? Number(shared.pose.latitude)
+      : (lastLocation ? lastLocation.latitude : null);
+    const scale = metersPerPixel(latitude);
+    if (!finite(scale) || scale <= 0) return;
+
+    try {
+      map.setPaintProperty(DETECTION_HALO_LAYER_ID, 'circle-radius', [
+        'min',
+        DETECTION_HALO_MAX_PX,
+        ['/', ['get', 'sigmaMeters'], Number(scale.toFixed(4))]
+      ]);
+    } catch (_) {
+      // The layer is not ready yet; the next frame tries again.
+    }
+  }
+
+  function syncDetectionLayers() {
+    if (!map || typeof map.getSource !== 'function') return;
+    const detectionSource = map.getSource(DETECTION_SOURCE_ID);
+    const ringSource = map.getSource(DETECTION_RING_SOURCE_ID);
+    if (!detectionSource || !ringSource) return;
+
+    const detectionFeatures = [];
+    const ringFeatures = [];
+    const shared = mapViewActive ? sharedTargets() : null;
+
+    if (shared) {
+      const latitude = Number(shared.pose.latitude);
+      const longitude = Number(shared.pose.longitude);
+
+      shared.visibleTargets().forEach(target => {
+        if (!target) return;
+        const color = target.color || '#39ff88';
+        const opacity = typeof shared.ageOpacity === 'function'
+          ? Number(shared.ageOpacity(target))
+          : 0.8;
+        const spread = Number.isFinite(opacity) ? opacity : 0.8;
+        const placed = shared.relativeToPhone(target);
+
+        if (placed && finite(placed.dx) && finite(placed.dy)) {
+          detectionFeatures.push({
+            type: 'Feature',
+            geometry: {
+              type: 'Point',
+              coordinates: [
+                longitude + Number(placed.dx) / longitudeScale(latitude),
+                latitude + Number(placed.dy) / METERS_PER_DEGREE
+              ]
+            },
+            properties: {
+              color,
+              sigmaMeters: Math.max(2, finite(placed.sigma) ? Number(placed.sigma) : 2),
+              opacity: Number(spread.toFixed(2))
+            }
+          });
+          return;
+        }
+
+        // Range known, place not solved: the target is somewhere on this ring.
+        if (finite(target.distance)) {
+          ringFeatures.push({
+            type: 'Feature',
+            geometry: {
+              type: 'Polygon',
+              coordinates: [ringCoordinates(latitude, longitude, Math.max(1, Number(target.distance)))]
+            },
+            properties: { color, opacity: Number((spread * 0.8).toFixed(2)) }
+          });
+        }
+      });
+    }
+
+    detectionSource.setData({ type: 'FeatureCollection', features: detectionFeatures });
+    ringSource.setData({ type: 'FeatureCollection', features: ringFeatures });
+    updateDetectionSpread();
+  }
+
+  function bindDetectionUpdates() {
+    window.addEventListener('tricorder:view', event => {
+      mapViewActive = !event || !event.detail || event.detail === 'map';
+      syncDetectionLayers();
+    });
+
+    if (detectionTimer) return;
+    detectionTimer = setInterval(() => {
+      if (mapViewActive) syncDetectionLayers();
+    }, DETECTION_SYNC_MS);
+  }
+
   try {
     map = new window.maplibregl.Map({
       container: mapHost,
@@ -386,6 +546,14 @@
             tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
             tileSize: 256,
             attribution: '© OpenStreetMap contributors'
+          },
+          [DETECTION_RING_SOURCE_ID]: {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] }
+          },
+          [DETECTION_SOURCE_ID]: {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] }
           }
         },
         layers: [
@@ -395,12 +563,59 @@
             source: 'osm',
             minzoom: 0,
             maxzoom: 19
+          },
+          {
+            id: 'tricorder-detection-ring-fill',
+            type: 'fill',
+            source: DETECTION_RING_SOURCE_ID,
+            paint: {
+              'fill-color': ['get', 'color'],
+              'fill-opacity': 0.06
+            }
+          },
+          {
+            id: 'tricorder-detection-ring-line',
+            type: 'line',
+            source: DETECTION_RING_SOURCE_ID,
+            paint: {
+              'line-color': ['get', 'color'],
+              'line-opacity': ['get', 'opacity'],
+              'line-width': 1.5,
+              'line-dasharray': [2, 2]
+            }
+          },
+          {
+            id: DETECTION_HALO_LAYER_ID,
+            type: 'circle',
+            source: DETECTION_SOURCE_ID,
+            paint: {
+              'circle-radius': 0,
+              'circle-color': ['get', 'color'],
+              'circle-opacity': ['*', ['get', 'opacity'], 0.1],
+              'circle-stroke-color': ['get', 'color'],
+              'circle-stroke-width': 1,
+              'circle-stroke-opacity': ['*', ['get', 'opacity'], 0.45]
+            }
+          },
+          {
+            id: 'tricorder-detection-dot',
+            type: 'circle',
+            source: DETECTION_SOURCE_ID,
+            paint: {
+              'circle-radius': 5,
+              'circle-color': ['get', 'color'],
+              'circle-opacity': ['get', 'opacity'],
+              'circle-stroke-color': '#eaffef',
+              'circle-stroke-width': 1,
+              'circle-stroke-opacity': ['*', ['get', 'opacity'], 0.8]
+            }
           }
         ]
       }
     });
 
     bindPinchZoom();
+    bindDetectionUpdates();
 
     map.on('load', () => {
       createTerrainSampler();
@@ -410,9 +625,14 @@
       syncTerrainSampler();
       resolvePhoneAltitude();
       syncChaseCamera();
+      updateDetectionSpread();
+      syncDetectionLayers();
       setStatus(hasLocation ? 'Third-person map live' : 'Third-person map — waiting for GPS');
       setTelemetry();
     });
+
+    // Zooming changes how wide the uncertainty halo looks on screen.
+    map.on('move', updateDetectionSpread);
 
     window.addEventListener('resize', () => {
       map.resize();
@@ -455,6 +675,7 @@
       updatePhoneMarker();
       if (firstFix) map.setZoom(START_ZOOM);
       syncChaseCamera();
+      syncDetectionLayers();
       map.triggerRepaint();
       setStatus('Third-person map live');
       setTelemetry();
