@@ -49,16 +49,12 @@
   const START_ZOOM = 18;
   const MIN_ZOOM = 1;
   const ZOOM_LIMIT = 16;
-  const PHONE_SCREEN_Y = 0.70;
-  const CHASE_PADDING_FULL_ZOOM = 12;
-  const CHASE_PADDING_ZERO_ZOOM = 8;
   const PHONE_DOT_SIZE_PX = 10;
   const PHONE_HEIGHT_AGL_METERS = 1.86;
   const MAX_TRUSTED_VERTICAL_ACCURACY_METERS = 100;
   const MAX_REASONABLE_HEIGHT_ABOVE_GROUND_METERS = 180;
   const TERRAIN_SOURCE_ID = 'tricorder-terrain';
   const TERRAIN_SAMPLE_ZOOM = 14;
-  const GLOBAL_PROJECTION = { type: 'vertical-perspective' };
 
   let map = null;
   let terrainSampler = null;
@@ -256,45 +252,13 @@
     ].filter(Boolean).join('\n');
   }
 
-  function enforceGlobalProjection() {
-    if (!map || typeof map.setProjection !== 'function') return;
-    const projection = typeof map.getProjection === 'function' ? map.getProjection() : null;
-    if (!projection || projection.type !== GLOBAL_PROJECTION.type) {
-      map.setProjection(GLOBAL_PROJECTION);
-    }
-  }
-
-  function chasePadding() {
-    const height = Math.max(1, mapHost.clientHeight || 1);
-    const fullTop = Math.max(0, Math.round(height * (PHONE_SCREEN_Y * 2 - 1)));
-    const zoom = map ? map.getZoom() : START_ZOOM;
-
-    if (zoom >= CHASE_PADDING_FULL_ZOOM) {
-      return { top: fullTop, right: 0, bottom: 0, left: 0 };
-    }
-
-    if (zoom <= CHASE_PADDING_ZERO_ZOOM) {
-      return { top: 0, right: 0, bottom: 0, left: 0 };
-    }
-
-    const blend = (zoom - CHASE_PADDING_ZERO_ZOOM) /
-      (CHASE_PADDING_FULL_ZOOM - CHASE_PADDING_ZERO_ZOOM);
-    return {
-      top: Math.round(fullTop * blend),
-      right: 0,
-      bottom: 0,
-      left: 0
-    };
-  }
-
+  // The phone stays in the middle of the screen at every zoom and heading.
   function syncChaseCamera() {
     if (!map || !lastLocation) return;
-    enforceGlobalProjection();
     map.jumpTo({
       center: [lastLocation.longitude, lastLocation.latitude],
       bearing: lastHeading,
-      pitch: CHASE_PITCH,
-      padding: chasePadding()
+      pitch: CHASE_PITCH
     });
   }
 
@@ -328,7 +292,6 @@
       );
 
       if (requestedZoom <= ZOOM_LIMIT) {
-        enforceGlobalProjection();
         map.setZoom(requestedZoom);
         syncChaseCamera();
       }
@@ -406,7 +369,6 @@
       canvasContextAttributes: { antialias: true },
       style: {
         version: 8,
-        projection: GLOBAL_PROJECTION,
         sources: {
           osm: {
             type: 'raster',
@@ -427,12 +389,11 @@
       }
     });
 
-    createTerrainSampler();
     bindPinchZoom();
 
     map.on('load', () => {
+      createTerrainSampler();
       map.resize();
-      enforceGlobalProjection();
       createPhoneMarker();
       updatePhoneMarker();
       syncTerrainSampler();
@@ -441,8 +402,6 @@
       setStatus(hasLocation ? 'Third-person map live' : 'Third-person map — waiting for GPS');
       setTelemetry();
     });
-
-    map.on('projectiontransition', enforceGlobalProjection);
 
     window.addEventListener('resize', () => {
       map.resize();
@@ -480,7 +439,6 @@
         verticalAccuracy: Number(verticalAccuracy)
       };
 
-      enforceGlobalProjection();
       syncTerrainSampler();
       resolvePhoneAltitude();
       updatePhoneMarker();
