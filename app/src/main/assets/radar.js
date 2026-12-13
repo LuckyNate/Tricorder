@@ -23,6 +23,19 @@
 
   const RANGE_OPTIONS = [20, 50, 100, 500, 1000];
 
+  // Aiming tool: the body and hand block the signal, so strength peaks when the
+  // phone points at the target. Slices of the compass hold the evidence.
+  const SWEEP_BIN_DEG = 15;
+  const SWEEP_BIN_COUNT = 360 / SWEEP_BIN_DEG;
+  const SWEEP_MIN_BINS = 5;
+  const SWEEP_MIN_PEAK_DB = 3;
+  const SWEEP_TTL_MS = 30000;
+  const BEARING_INTERVAL_MS = 1000;
+
+  // One estimate per target. Every frame may tighten it; no frame may widen it.
+  const ESTIMATE_RESET_MS = 15000;
+  const MIN_ESTIMATE_SIGMA = 2;
+
   function finite(value) {
     if (value === null || value === undefined || value === '') return false;
     return Number.isFinite(Number(value));
@@ -149,7 +162,149 @@
     };
   }
 
-  const api = { toEnu, distanceFor, sigmaFor, solve };
+  function addSweepSample(target, heading, rssi) {
+    if (!target || !finite(heading) || !finite(rssi)) return;
+    if (!target.sweep) target.sweep = new Map();
+    const normalized = ((Number(heading) % 360) + 360) % 360;
+    const bin = Math.floor(normalized / SWEEP_BIN_DEG) % SWEEP_BIN_COUNT;
+    const entry = target.sweep.get(bin) || { sum: 0, count: 0, updatedAt: 0 };
+    entry.sum += Number(rssi);
+    entry.count += 1;
+    entry.updatedAt = Date.now();
+    target.sweep.set(bin, entry);
+  }
+
+  // Average strength per compass slice, smooth across neighbours, then take the
+  // strongest slice. A flat sweep gives no direction instead of a fake one.
+  function solveBearing(target) {
+    const sweep = target && target.sweep;
+    if (!sweep || sweep.size < SWEEP_MIN_BINS) return null;
+
+    const now = Date.now();
+    const averages = new Array(SWEEP_BIN_COUNT).fill(null);
+    sweep.forEach((entry, bin) => {
+      if (!entry || entry.count < 1) return;
+      if (now - entry.updatedAt > SWEEP_TTL_MS) {
+        sweep.delete(bin);
+        return;
+      }
+      averages[bin] = entry.sum / entry.count;
+    });
+
+    const smoothed = averages.map((value, bin) => {
+      if (value == null) return null;
+      let sum = 0;
+      let weight = 0;
+      for (let offset = -1; offset <= 1; offset += 1) {
+        const near = averages[(bin + offset + SWEEP_BIN_COUNT) % SWEEP_BIN_COUNT];
+        if (near == null) continue;
+        const neighbours = offset === 0 ? 2 : 1;
+        sum += near * neighbours;
+        weight += neighbours;
+      }
+      return weight > 0 ? sum / weight : null;
+    });
+
+    let bestBin = -1;
+    let bestValue = -Infinity;
+    let total = 0;
+    let count = 0;
+    smoothed.forEach((value, bin) => {
+      if (value == null) return;
+      total += value;
+      count += 1;
+      if (value > bestValue) {
+        bestValue = value;
+        bestBin = bin;
+      }
+    });
+    if (bestBin < 0 || count < SWEEP_MIN_BINS) return null;
+
+    const peakAbove = bestValue - total / count;
+    if (!(peakAbove >= SWEEP_MIN_PEAK_DB)) return null;
+
+    const previous = smoothed[(bestBin - 1 + SWEEP_BIN_COUNT) % SWEEP_BIN_COUNT];
+    const next = smoothed[(bestBin + 1) % SWEEP_BIN_COUNT];
+    let refined = 0;
+    if (previous != null && next != null) {
+      const curvature = previous - 2 * bestValue + next;
+      if (Math.abs(curvature) > 1e-6) {
+        refined = Math.max(-0.5, Math.min(0.5, (previous - next) / (2 * curvature)));
+      }
+    }
+
+    const bearing = ((((bestBin + 0.5 + refined) * SWEEP_BIN_DEG) % 360) + 360) % 360;
+    return {
+      bearing,
+      peakAboveDb: peakAbove,
+      spreadDegrees: Math.max(12, Math.min(90, 270 / peakAbove))
+    };
+  }
+
+  // Aiming tool: place the target at the strongest direction and the measured
+  // range. Wide direction gives a wide cloud, never a false exact point.
+  function aimingCandidate(target) {
+    if (!target || target.distance == null || !target.bearing) return null;
+    if (pose.latitude == null || pose.longitude == null) return null;
+    const here = toEnu(pose.latitude, pose.longitude, origin);
+    if (!here) return null;
+
+    const degrees = Number(target.bearing.bearing);
+    if (!finite(degrees)) return null;
+    const radians = (degrees * Math.PI) / 180;
+    const distance = Number(target.distance);
+    const crossRange = distance * Math.tan((Math.min(60, target.bearing.spreadDegrees) * Math.PI) / 180);
+    const alongRange = target.sigma == null ? sigmaFor(distance) : Number(target.sigma);
+
+    return {
+      x: here.x + Math.sin(radians) * distance,
+      y: here.y + Math.cos(radians) * distance,
+      sigma: Math.max(3, Math.hypot(crossRange, alongRange))
+    };
+  }
+
+  // Precision over frames: fuse each new candidate into the accepted estimate by
+  // weight, and never let the spread grow again. A wild candidate is noise, not
+  // truth, unless the accepted estimate is stale.
+  function acceptEstimate(target, candidate) {
+    if (!target || !candidate) return;
+    if (!finite(candidate.x) || !finite(candidate.y)) return;
+    if (!finite(candidate.sigma)) return;
+
+    const sigma = Math.max(MIN_ESTIMATE_SIGMA, Math.min(120, Number(candidate.sigma)));
+    const now = Date.now();
+    const existing = target.estimate;
+
+    if (!existing || now - existing.updatedAt > ESTIMATE_RESET_MS) {
+      target.estimate = { x: candidate.x, y: candidate.y, sigma, updatedAt: now, samples: 1 };
+      return;
+    }
+
+    const gap = Math.hypot(candidate.x - existing.x, candidate.y - existing.y);
+    if (gap > existing.sigma * 2.5 + sigma) {
+      if (sigma < existing.sigma * 0.5) {
+        target.estimate = { x: candidate.x, y: candidate.y, sigma, updatedAt: now, samples: 1 };
+      }
+      return;
+    }
+
+    const weightExisting = 1 / (existing.sigma * existing.sigma);
+    const weightNew = 1 / (sigma * sigma);
+    const weightTotal = weightExisting + weightNew;
+    const fused = 1 / Math.sqrt(weightTotal);
+    // Frames of the same measurement are not independent evidence, so the spread
+    // may tighten with averaging but never below half of one frame's spread.
+    const floor = Math.max(MIN_ESTIMATE_SIGMA, sigma * 0.5);
+    target.estimate = {
+      x: (existing.x * weightExisting + candidate.x * weightNew) / weightTotal,
+      y: (existing.y * weightExisting + candidate.y * weightNew) / weightTotal,
+      sigma: Math.max(floor, Math.min(existing.sigma, fused)),
+      updatedAt: now,
+      samples: (existing.samples || 1) + 1
+    };
+  }
+
+  const api = { toEnu, distanceFor, sigmaFor, solve, solveBearing, addSweepSample, aimingCandidate, acceptEstimate };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document === 'undefined') return;
 
@@ -190,7 +345,11 @@
         distance: null,
         sigma: null,
         solution: null,
+        bearing: null,
+        sweep: null,
+        estimate: null,
         lastSolvedAt: 0,
+        lastBearingAt: 0,
         lastSampleTime: 0
       };
       targets.set(key, target);
@@ -204,24 +363,44 @@
     target.distance = distance;
     target.sigma = distance == null ? null : sigmaFor(distance);
 
-    if (distance != null && pose.latitude != null && pose.longitude != null) {
+    // Aiming tool: every sample adds a strength reading at the heading held.
+    addSweepSample(target, pose.heading, target.rssi);
+    if (now - target.lastBearingAt > BEARING_INTERVAL_MS) {
+      target.lastBearingAt = now;
+      target.bearing = solveBearing(target);
+    }
+
+    if (pose.latitude != null && pose.longitude != null) {
       const position = toEnu(pose.latitude, pose.longitude, origin);
       const ordered = Number(sampleTime) || 0;
       if (position && ordered >= target.lastSampleTime) {
         target.lastSampleTime = ordered;
-        target.samples.push({
-          x: position.x,
-          y: position.y,
-          d: distance,
-          s: target.sigma,
-          t: ordered
-        });
-        while (target.samples.length > MAX_SAMPLES) target.samples.shift();
 
-        if (now - target.lastSolvedAt > SOLVE_INTERVAL_MS && target.samples.length >= MIN_SOLVE_SAMPLES) {
+        if (distance != null) {
+          target.samples.push({
+            x: position.x,
+            y: position.y,
+            d: distance,
+            s: target.sigma,
+            t: ordered
+          });
+          while (target.samples.length > MAX_SAMPLES) target.samples.shift();
+        }
+
+        // Walking tool: ranges taken from different spots cross into a point.
+        if (
+          distance != null &&
+          target.samples.length >= MIN_SOLVE_SAMPLES &&
+          now - target.lastSolvedAt > SOLVE_INTERVAL_MS
+        ) {
           target.lastSolvedAt = now;
           target.solution = solve(target.samples);
+          if (target.solution) acceptEstimate(target, target.solution);
         }
+
+        // Aiming tool: strongest direction plus the range.
+        const aimed = aimingCandidate(target);
+        if (aimed) acceptEstimate(target, aimed);
       }
     }
   }
@@ -248,32 +427,44 @@
     });
   }
 
+  // The radar keeps its own inputs first, then hands the frame to the map. A
+  // fault in the map layer must not blind the radar, and the reverse holds too.
+  function forwardToMap(name, args) {
+    const handler = previous[name];
+    if (typeof handler !== 'function') return;
+    try {
+      handler.apply(tricorder, args);
+    } catch (_) {
+      // The map layer reports its own faults; the radar carries on.
+    }
+  }
+
   tricorder.onLocation = function () {
-    if (typeof previous.onLocation === 'function') previous.onLocation.apply(this, arguments);
     const latitude = Number(arguments[0]);
     const longitude = Number(arguments[1]);
-    if (!finite(latitude) || !finite(longitude)) return;
-    pose.latitude = latitude;
-    pose.longitude = longitude;
-    pose.accuracy = finite(arguments[2]) ? Number(arguments[2]) : null;
-    if (!origin) origin = { latitude, longitude };
+    if (finite(latitude) && finite(longitude)) {
+      pose.latitude = latitude;
+      pose.longitude = longitude;
+      pose.accuracy = finite(arguments[2]) ? Number(arguments[2]) : null;
+      if (!origin) origin = { latitude, longitude };
+    }
+    forwardToMap('onLocation', arguments);
   };
 
   tricorder.onHeading = function () {
-    if (typeof previous.onHeading === 'function') previous.onHeading.apply(this, arguments);
     const heading = Number(arguments[0]);
-    if (!finite(heading)) return;
-    pose.heading = ((heading % 360) + 360) % 360;
+    if (finite(heading)) pose.heading = ((heading % 360) + 360) % 360;
+    forwardToMap('onHeading', arguments);
   };
 
   tricorder.onWifiScan = function () {
-    if (typeof previous.onWifiScan === 'function') previous.onWifiScan.apply(this, arguments);
     ingestWifi(arguments[0]);
+    forwardToMap('onWifiScan', arguments);
   };
 
   tricorder.onBluetoothScan = function () {
-    if (typeof previous.onBluetoothScan === 'function') previous.onBluetoothScan.apply(this, arguments);
     ingestBluetooth(arguments[0]);
+    forwardToMap('onBluetoothScan', arguments);
   };
 
   function prune() {
@@ -284,17 +475,27 @@
   }
 
   function relativeToPhone(target) {
-    if (!target.solution || pose.latitude == null) return null;
+    if (!target.estimate || pose.latitude == null) return null;
     const here = toEnu(pose.latitude, pose.longitude, origin);
     if (!here) return null;
-    const dx = target.solution.x - here.x;
-    const dy = target.solution.y - here.y;
+    const dx = target.estimate.x - here.x;
+    const dy = target.estimate.y - here.y;
     return {
       dx,
       dy,
       distance: Math.hypot(dx, dy),
       bearing: ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360,
-      sigma: target.solution.sigma
+      sigma: target.estimate.sigma
+    };
+  }
+
+  // Screen frame: the top of the radar is phone forward, so a target keeps its
+  // angle relative to the phone as the phone turns.
+  function phoneFrame(dx, dy) {
+    const radians = (pose.heading * Math.PI) / 180;
+    return {
+      forward: dx * Math.sin(radians) + dy * Math.cos(radians),
+      right: dx * Math.cos(radians) - dy * Math.sin(radians)
     };
   }
 
@@ -386,14 +587,15 @@
       );
     });
 
+    // Phone forward is up, so the north mark travels around the rim.
     const headingRadians = (pose.heading * Math.PI) / 180;
-    const needleX = cx + Math.sin(headingRadians) * 20;
-    const needleY = cy - Math.cos(headingRadians) * 20;
+    const northX = cx - Math.sin(headingRadians) * (radiusPx - 10);
+    const northY = cy - Math.cos(headingRadians) * (radiusPx - 10);
     parts.push(
-      `<line x1="${cx}" y1="${cy}" x2="${needleX.toFixed(1)}" y2="${needleY.toFixed(1)}"` +
+      `<line x1="${cx}" y1="${(cy - 20).toFixed(1)}" x2="${cx}" y2="${cy.toFixed(1)}"` +
       ` stroke="#9dffc8" stroke-width="2" stroke-linecap="round" />`,
       `<circle cx="${cx}" cy="${cy}" r="4" fill="#39ff88" stroke="#e6fff0" stroke-width="1" />`,
-      `<text x="${cx}" y="12" fill="#6fae8d" font-size="10" text-anchor="middle" font-family="monospace">N</text>`
+      `<text x="${northX.toFixed(1)}" y="${northY.toFixed(1)}" fill="#6fae8d" font-size="10" text-anchor="middle" font-family="monospace">N</text>`
     );
 
     const list2 = visibleTargets();
@@ -404,8 +606,9 @@
       const placed = relativeToPhone(target);
 
       if (placed) {
-        let px = cx + placed.dx * metersToPx;
-        let py = cy - placed.dy * metersToPx;
+        const screen = phoneFrame(placed.dx, placed.dy);
+        let px = cx + screen.right * metersToPx;
+        let py = cy - screen.forward * metersToPx;
         const offset = Math.hypot(px - cx, py - cy);
         if (offset > radiusPx) {
           const scale = radiusPx / offset;
@@ -532,6 +735,9 @@
   function init() {
     const panel = document.getElementById('radar');
     if (!panel) return;
+
+    const legend = document.getElementById('radarLegend');
+    if (legend) legend.textContent = 'Phone forward is up. Rings show distance from you.';
 
     buildControls(document);
     render(document);
