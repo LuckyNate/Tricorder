@@ -18,6 +18,8 @@
   const DEG = Math.PI / 180;
   const METERS_PER_DEGREE_LAT = 111320;
   const NEAR_PLANE_METERS = 0.5;
+  // Field of view across the long side of the camera picture, used until the
+  // real lens arrives from Android.
   const DEFAULT_HORIZONTAL_FOV_DEGREES = 65;
   const DEFAULT_EYE_HEIGHT_METERS = 1.6;
 
@@ -134,40 +136,39 @@
 
   // ----- camera optics and screen -----
 
-  // The video is a centre crop of the camera sensor, so the field of view of
-  // the picture depends on the video shape as well as the lens.
+  // The camera sensor keeps its shape. The video frame can be turned on its
+  // side and can be a centre crop, so the field of view belongs to the long and
+  // short sides of the frame, not to fixed horizontal and vertical sides.
+  //
+  // Sensor 5.76 x 4.29 mm with a 4 mm lens gives 71.5 degrees across the long
+  // side. A portrait frame then has 71.5 degrees from top to bottom and about
+  // 44 degrees across. Reading 71.5 degrees as the width instead makes the
+  // ground look squashed and the tiles look stretched.
   function fieldOfView() {
     const view = state.view;
     const videoWidth = Math.max(1, Number(view.videoWidth) || 16);
     const videoHeight = Math.max(1, Number(view.videoHeight) || 9);
-    const videoAspect = videoWidth / videoHeight;
+    const longPixels = Math.max(videoWidth, videoHeight);
+    const shortPixels = Math.min(videoWidth, videoHeight);
+    const landscape = videoWidth >= videoHeight;
     const optics = state.optics;
 
-    if (!optics || !(optics.focalLengthMm > 0)) {
-      const horizontal = DEFAULT_HORIZONTAL_FOV_DEGREES;
-      return {
-        horizontal,
-        vertical: (2 * Math.atan(Math.tan((horizontal * DEG) / 2) / videoAspect)) / DEG,
-        source: 'fallback'
-      };
+    let longField;
+    if (optics && optics.focalLengthMm > 0) {
+      const sensorLong = Math.max(optics.sensorWidthMm, optics.sensorHeightMm);
+      longField = (2 * Math.atan((sensorLong / 2) / optics.focalLengthMm)) / DEG;
+    } else {
+      longField = DEFAULT_HORIZONTAL_FOV_DEGREES;
     }
 
-    const sensorHorizontal = (2 * Math.atan((optics.sensorWidthMm / 2) / optics.focalLengthMm)) / DEG;
-    const sensorVertical = (2 * Math.atan((optics.sensorHeightMm / 2) / optics.focalLengthMm)) / DEG;
-    const sensorAspect = optics.sensorWidthMm / optics.sensorHeightMm;
-
-    if (videoAspect >= sensorAspect) {
-      return {
-        horizontal: sensorHorizontal,
-        vertical: (2 * Math.atan(Math.tan((sensorHorizontal * DEG) / 2) / videoAspect)) / DEG,
-        source: 'sensor'
-      };
-    }
+    const shortField = (2 * Math.atan(
+      Math.tan((longField * DEG) / 2) * (shortPixels / longPixels)
+    )) / DEG;
 
     return {
-      horizontal: (2 * Math.atan(Math.tan((sensorVertical * DEG) / 2) * videoAspect)) / DEG,
-      vertical: sensorVertical,
-      source: 'sensor'
+      horizontal: landscape ? longField : shortField,
+      vertical: landscape ? shortField : longField,
+      source: optics && optics.focalLengthMm > 0 ? 'sensor' : 'fallback'
     };
   }
 

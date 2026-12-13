@@ -652,7 +652,9 @@
     return;
   }
 
-  window.Tricorder = {
+  // Keep the handlers that other scripts registered before this file loaded,
+  // such as the camera lens handler in world-model.js.
+  window.Tricorder = Object.assign(window.Tricorder || {}, {
     onLocation(latitude, longitude, accuracy, altitude, verticalAccuracy) {
       const lat = Number(latitude);
       const lon = Number(longitude);
@@ -716,7 +718,7 @@
     restoreState() {
       return true;
     }
-  };
+  });
 
   setStatus('Loading third-person map');
 })();
