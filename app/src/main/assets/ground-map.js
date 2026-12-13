@@ -19,10 +19,10 @@
 
   const DEG = Math.PI / 180;
   const TILE_ZOOM = 19;
-  const TILE_SPAN = 5;
+  // Four tiles around the phone: 2 across, 2 down.
+  const TILE_SPAN = 2;
   const TILE_PIXELS = 256;
   const TILE_URL = 'https://tile.openstreetmap.org';
-  const REBUILD_DISTANCE_METERS = 90;
   const GROUND_OPACITY = 0.75;
   const WEB_MERCATOR_CIRCUMFERENCE_METERS = 40075016.686;
 
@@ -44,79 +44,104 @@
   }
 
   // A block of tiles around the phone, drawn into one picture, with the phone's
-  // place inside that picture in metres.
+  // place inside that picture in metres. Every picture drawn once stays in
+  // memory, so crossing a tile edge shows the new picture at once.
   class TileMosaic {
     constructor() {
       this.canvas = document.createElement('canvas');
       this.canvas.width = TILE_SPAN * TILE_PIXELS;
       this.canvas.height = TILE_SPAN * TILE_PIXELS;
       this.context = this.canvas.getContext('2d');
-      this.latitude = null;
-      this.longitude = null;
+      this.images = new Map();
+      this.blockKey = null;
+      this.startX = 0;
+      this.startY = 0;
+      this.zoom = TILE_ZOOM;
       this.centreEast = 0;
       this.centreNorth = 0;
       this.sizeMeters = 0;
       this.drawn = 0;
       this.onTile = null;
-      this.token = 0;
+    }
+
+    // The four tiles follow the phone: the block is the 2 x 2 block nearest it.
+    blockOf(latitude, longitude) {
+      const zoom = TILE_ZOOM;
+      return {
+        zoom,
+        startX: Math.round(tileXf(longitude, zoom)) - 1,
+        startY: Math.round(tileYf(latitude, zoom)) - 1
+      };
     }
 
     needsRebuild(latitude, longitude) {
-      if (this.latitude == null || this.longitude == null) return true;
-      if (this.drawn === 0) return true;
-      const moved = WorldModel.geoToEnu(this.latitude, this.longitude, latitude, longitude);
-      if (!moved) return true;
-      return Math.hypot(moved.east, moved.north) > REBUILD_DISTANCE_METERS;
+      if (!WorldModel.finite(latitude) || !WorldModel.finite(longitude)) return false;
+      const block = this.blockOf(latitude, longitude);
+      return this.blockKey !== `${block.zoom}/${block.startX}/${block.startY}`;
     }
 
     build(latitude, longitude) {
-      this.token += 1;
-      const token = this.token;
-      const zoom = TILE_ZOOM;
+      const block = this.blockOf(latitude, longitude);
+      const zoom = block.zoom;
       const xf = tileXf(longitude, zoom);
       const yf = tileYf(latitude, zoom);
-      const startX = Math.floor(xf) - Math.floor(TILE_SPAN / 2);
-      const startY = Math.floor(yf) - Math.floor(TILE_SPAN / 2);
+
+      this.zoom = zoom;
+      this.startX = block.startX;
+      this.startY = block.startY;
+      this.blockKey = `${zoom}/${block.startX}/${block.startY}`;
 
       const canvasSize = TILE_SPAN * TILE_PIXELS;
-      this.context.clearRect(0, 0, canvasSize, canvasSize);
-
       const scale = metresPerPixel(latitude, zoom);
-      const phoneX = (xf - startX) * TILE_PIXELS;
-      const phoneY = (yf - startY) * TILE_PIXELS;
+      const phoneX = (xf - this.startX) * TILE_PIXELS;
+      const phoneY = (yf - this.startY) * TILE_PIXELS;
       const centre = canvasSize / 2;
-      const eastOfCentre = (phoneX - centre) * scale;
-      const northOfCentre = -(phoneY - centre) * scale;
 
-      this.latitude = Number(latitude);
-      this.longitude = Number(longitude);
-      this.centreEast = -eastOfCentre;
-      this.centreNorth = -northOfCentre;
+      this.centreEast = -((phoneX - centre) * scale);
+      this.centreNorth = (phoneY - centre) * scale;
       this.sizeMeters = canvasSize * scale;
+
+      this.paint();
+    }
+
+    // Draw every tile of the block that is already in memory. A tile that is
+    // still loading draws itself when it arrives.
+    paint() {
+      const canvasSize = TILE_SPAN * TILE_PIXELS;
+      this.context.clearRect(0, 0, canvasSize, canvasSize);
       this.drawn = 0;
 
       for (let row = 0; row < TILE_SPAN; row += 1) {
         for (let column = 0; column < TILE_SPAN; column += 1) {
-          const tileX = startX + column;
-          const tileY = startY + row;
-          const image = new Image();
-          image.crossOrigin = 'anonymous';
-          image.onload = () => {
-            if (token !== this.token) return;
-            this.context.drawImage(
-              image,
-              column * TILE_PIXELS,
-              row * TILE_PIXELS,
-              TILE_PIXELS,
-              TILE_PIXELS
-            );
-            this.drawn += 1;
-            if (typeof this.onTile === 'function') this.onTile();
-          };
-          image.onerror = () => {};
-          image.src = `${TILE_URL}/${zoom}/${tileX}/${tileY}.png`;
+          const image = this.tileImage(this.startX + column, this.startY + row, this.zoom);
+          if (!image.complete || image.naturalWidth === 0) continue;
+          this.context.drawImage(
+            image,
+            column * TILE_PIXELS,
+            row * TILE_PIXELS,
+            TILE_PIXELS,
+            TILE_PIXELS
+          );
+          this.drawn += 1;
         }
       }
+
+      if (typeof this.onTile === 'function') this.onTile();
+    }
+
+    tileImage(tileX, tileY, zoom) {
+      const key = `${zoom}/${tileX}/${tileY}`;
+      const kept = this.images.get(key);
+      if (kept) return kept;
+
+      const image = new Image();
+      image.crossOrigin = 'anonymous';
+      image.onload = () => this.paint();
+      // A tile that failed is not kept, so the next block tries it again.
+      image.onerror = () => this.images.delete(key);
+      image.src = `${TILE_URL}/${zoom}/${tileX}/${tileY}.png`;
+      this.images.set(key, image);
+      return image;
     }
   }
 
