@@ -169,6 +169,8 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
             settings.allowContentAccess = false
+            // The AR 3D view starts the rear camera without a direct tap.
+            settings.mediaPlaybackRequiresUserGesture = false
             loadUrl("file:///android_asset/index.html")
         }
         setContentView(webView)
