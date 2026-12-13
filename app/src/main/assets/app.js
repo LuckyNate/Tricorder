@@ -69,8 +69,18 @@
   let pinchStartDistance = null;
   let pinchStartZoom = null;
 
+  // Number(null) and Number('') are both 0, so a missing value must be rejected
+  // before the number check. Otherwise "unknown" reads as a real measurement.
   function finite(value) {
+    if (value === null || value === undefined || value === '') return false;
     return Number.isFinite(Number(value));
+  }
+
+  // The map reports no zoom until it is ready, and the HUD must not break on that.
+  function currentZoom() {
+    if (!map || typeof map.getZoom !== 'function') return null;
+    const zoom = map.getZoom();
+    return finite(zoom) ? Number(zoom) : null;
   }
 
   function rawAltitude() {
@@ -240,6 +250,7 @@
   function setTelemetry() {
     if (!telemetry || !lastLocation || !map) return;
     const resolvedAltitude = resolvePhoneAltitude();
+    const zoom = currentZoom();
     telemetry.textContent = [
       `${lastLocation.latitude.toFixed(6)}, ${lastLocation.longitude.toFixed(6)}`,
       finite(lastLocation.accuracy) ? `GPS ±${Math.round(lastLocation.accuracy)} m` : '',
@@ -247,7 +258,7 @@
       finite(lastGroundElevation) ? `Ground ${lastGroundElevation.toFixed(1)} m MSL` : '',
       finite(lastLocation.verticalAccuracy) ? `Vertical ±${Math.round(lastLocation.verticalAccuracy)} m` : '',
       `Heading ${lastHeading.toFixed(1)}°`,
-      `Zoom ${map.getZoom().toFixed(2)}`,
+      finite(zoom) ? `Zoom ${zoom.toFixed(2)}` : '',
       `Third-person pitch ${CHASE_PITCH.toFixed(0)}°`
     ].filter(Boolean).join('\n');
   }
