@@ -115,6 +115,15 @@ class ArCoreController(
         yawOffsetDegrees = null
         levelPrompted = false
         lastSendNanos = 0L
+
+        // Tell the page that ARCore is running now, not when tracking starts.
+        // The page then stops its own camera and shows the AR picture. Before
+        // this, a tipped phone left the page waiting for a message that never
+        // came.
+        if (!trackingSent) {
+            trackingSent = true
+            onTrackingChanged(true)
+        }
     }
 
     // Tell the page that AR is not running, so it can show its own camera view
@@ -243,11 +252,6 @@ class ArCoreController(
         val pose = camera.displayOrientedPose
         updateFloor(frame)
         val offset = yawOffset(pose) ?: return
-
-        if (!trackingSent) {
-            trackingSent = true
-            onTrackingChanged(true)
-        }
 
         val intrinsics = try {
             camera.imageIntrinsics

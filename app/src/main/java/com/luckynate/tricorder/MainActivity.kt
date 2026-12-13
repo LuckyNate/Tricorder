@@ -764,12 +764,24 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
         runOnUiThread { webView.evaluateJavascript(script, null) }
     }
 
+    // One named message. A missing value can never shift the others, and the
+    // page can read a field by name.
     private fun sendArPose(payload: ArPosePayload) {
-        val matrix = payload.matrix.joinToString(",", "[", "]")
-        val script = "window.Tricorder && window.Tricorder.onArPose && window.Tricorder.onArPose(" +
-            "$matrix,${payload.focalPixels},${payload.imageWidth},${payload.imageHeight}," +
-            "${payload.eyeHeight},${payload.floorFound},${payload.tracking}," +
-            "${payload.posEast},${payload.posNorth},${payload.posUp});"
+        val message = JSONObject().apply {
+            put("matrix", JSONArray(payload.matrix.map { it.toDouble() }))
+            put("focal", payload.focalPixels.toDouble())
+            put("image", JSONArray(listOf(payload.imageWidth, payload.imageHeight)))
+            put("eyeHeight", payload.eyeHeight.toDouble())
+            put("floor", payload.floorFound)
+            put("tracking", payload.tracking)
+            put("position", JSONArray(listOf(
+                payload.posEast.toDouble(),
+                payload.posNorth.toDouble(),
+                payload.posUp.toDouble()
+            )))
+        }
+        val script = "window.Tricorder && window.Tricorder.onArPose && " +
+            "window.Tricorder.onArPose($message);"
         runOnUiThread { webView.evaluateJavascript(script, null) }
     }
 
