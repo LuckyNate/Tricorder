@@ -1,22 +1,21 @@
-// AR 3D view: the rear camera picture with the radar targets drawn over it.
+// AR 3D view: the rear camera picture with the map on the ground and the radar
+// targets drawn over it.
 //
 // One target model: this file reads the solved targets from radar.js through
 // window.Tricorder.radarShared. It never solves a position of its own.
 //
-// Projection follows docs/3D_SPATIAL_SPEC.md: the Android rotation matrix gives
-// the camera basis in local ENU meters, and every marker goes through the same
-// pinhole formula. No heading offsets or CSS rotations are added here.
+// One spatial model: every camera direction, eye height, field of view and
+// projection comes from world-model.js. This file adds no offsets, no CSS
+// rotations and no second copy of that maths.
 
 (() => {
   'use strict';
 
   const DEG = Math.PI / 180;
 
-  // Rear-camera horizontal field of view of the full video frame. The visible
-  // part is narrower when the video is cropped to fill a portrait screen.
-  const HFOV_DEGREES = 65;
-  const EYE_HEIGHT_METERS = 1.6;
-  const NEAR_PLANE = 0.5;
+  if (!window.WorldModel) throw new Error('AR 3D loaded before WorldModel');
+  const WorldModel = window.WorldModel;
+
   const RENDER_INTERVAL_MS = 33;
   const MIN_MARKER_PX = 7;
   const MAX_MARKER_PX = 90;
@@ -33,12 +32,7 @@
     onOrientationMatrix: tricorder.onOrientationMatrix
   };
 
-  const pose = {
-    heading: 0,
-    matrix: null,
-    displayRotation: 0,
-    declination: 0
-  };
+  let groundMap = null;
 
   let panel = null;
   let video = null;
@@ -64,93 +58,6 @@
 
   function wrapDegrees(value) {
     return ((Number(value) % 360) + 360) % 360;
-  }
-
-  // ----- camera basis -----
-
-  // Same conversion as docs/3D_SPATIAL_SPEC.md: Android matrix rows map a
-  // device vector to magnetic east, magnetic north and up. Declination turns
-  // that horizontal basis to true north, exactly once.
-  function toWorldVector(matrix, declinationDegrees, device) {
-    const dx = Number(device.x) || 0;
-    const dy = Number(device.y) || 0;
-    const dz = Number(device.z) || 0;
-
-    const magneticEast = matrix[0] * dx + matrix[1] * dy + matrix[2] * dz;
-    const magneticNorth = matrix[3] * dx + matrix[4] * dy + matrix[5] * dz;
-    const up = matrix[6] * dx + matrix[7] * dy + matrix[8] * dz;
-
-    const angle = (finite(declinationDegrees) ? Number(declinationDegrees) : 0) * DEG;
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-
-    const east = magneticEast * cos + magneticNorth * sin;
-    const north = -magneticEast * sin + magneticNorth * cos;
-    const length = Math.hypot(east, up, north) || 1;
-
-    return { x: east / length, y: up / length, z: north / length };
-  }
-
-  function screenRightAxis(displayRotation) {
-    switch (Number(displayRotation) || 0) {
-      case 1: return { x: 0, y: 1, z: 0 };
-      case 2: return { x: -1, y: 0, z: 0 };
-      case 3: return { x: 0, y: -1, z: 0 };
-      default: return { x: 1, y: 0, z: 0 };
-    }
-  }
-
-  function screenTopAxis(displayRotation) {
-    switch (Number(displayRotation) || 0) {
-      case 1: return { x: -1, y: 0, z: 0 };
-      case 2: return { x: 0, y: -1, z: 0 };
-      case 3: return { x: 1, y: 0, z: 0 };
-      default: return { x: 0, y: 1, z: 0 };
-    }
-  }
-
-  // Heading alone cannot carry tilt. It is the fallback only when Android has
-  // not delivered a rotation matrix yet.
-  function cameraBasis() {
-    const matrix = pose.matrix;
-    if (Array.isArray(matrix) && matrix.length === 9) {
-      return {
-        right: toWorldVector(matrix, pose.declination, screenRightAxis(pose.displayRotation)),
-        up: toWorldVector(matrix, pose.declination, screenTopAxis(pose.displayRotation)),
-        forward: toWorldVector(matrix, pose.declination, { x: 0, y: 0, z: -1 })
-      };
-    }
-
-    const radians = pose.heading * DEG;
-    return {
-      right: { x: Math.cos(radians), y: 0, z: -Math.sin(radians) },
-      up: { x: 0, y: 1, z: 0 },
-      forward: { x: Math.sin(radians), y: 0, z: Math.cos(radians) }
-    };
-  }
-
-  // Point in local ENU meters (+X east, +Y up, +Z north) to a screen pixel.
-  function project(point, basis, focal, width, height) {
-    const camX = point.x * basis.right.x + point.y * basis.right.y + point.z * basis.right.z;
-    const camY = point.x * basis.up.x + point.y * basis.up.y + point.z * basis.up.z;
-    const camZ = point.x * basis.forward.x + point.y * basis.forward.y + point.z * basis.forward.z;
-
-    if (!(camZ > NEAR_PLANE)) return null;
-    return {
-      x: width / 2 + (camX / camZ) * focal,
-      y: height / 2 - (camY / camZ) * focal,
-      depth: camZ
-    };
-  }
-
-  // The camera view is cropped to fill the screen (object-fit: cover), so the
-  // focal length must use the same scale factor as that crop.
-  function focalPixels(width, height) {
-    const videoWidth = (video && video.videoWidth) || 16;
-    const videoHeight = (video && video.videoHeight) || 9;
-    const focalVideo = (videoWidth / 2) / Math.tan((HFOV_DEGREES * DEG) / 2);
-    const scale = Math.max(width / videoWidth, height / videoHeight);
-    return focalVideo * scale;
   }
 
   // ----- camera stream -----
@@ -265,21 +172,16 @@
 
   // ----- drawing -----
 
-  function drawHorizon(basis, focal, width, height, ratio) {
+  function drawHorizon(width, ratio) {
+    const basis = WorldModel.cameraBasis();
     const groundLength = Math.hypot(basis.forward.x, basis.forward.z);
     if (!(groundLength > 0.001)) return;
 
-    const placed = project(
-      {
-        x: (basis.forward.x / groundLength) * HORIZON_METERS,
-        y: 0,
-        z: (basis.forward.z / groundLength) * HORIZON_METERS
-      },
-      basis,
-      focal,
-      width,
-      height
-    );
+    const placed = WorldModel.project({
+      x: (basis.forward.x / groundLength) * HORIZON_METERS,
+      y: 0,
+      z: (basis.forward.z / groundLength) * HORIZON_METERS
+    });
     if (!placed) return;
 
     context.save();
@@ -294,22 +196,22 @@
 
   function markerRadiusPixels(sigma, depth, focal, ratio) {
     const meters = Math.max(0.3, Number(sigma) || 0);
-    const radius = Math.atan2(meters, Math.max(NEAR_PLANE, depth)) * focal;
+    const radius = Math.atan2(meters, Math.max(WorldModel.NEAR_PLANE_METERS, depth)) * focal;
     return Math.max(MIN_MARKER_PX * ratio, Math.min(MAX_MARKER_PX * ratio, radius));
   }
 
-  function drawTarget(target, local, basis, focal, width, height, ratio, opacity) {
+  function drawTarget(target, local, width, height, ratio, opacity) {
     const radians = local.bearing * DEG;
     const point = {
       x: Math.sin(radians) * local.distance,
-      y: -EYE_HEIGHT_METERS,
+      y: -WorldModel.eyeHeightMeters(),
       z: Math.cos(radians) * local.distance
     };
 
-    const placed = project(point, basis, focal, width, height);
+    const placed = WorldModel.project(point);
     if (!placed) return false;
 
-    const radius = markerRadiusPixels(local.sigma, placed.depth, focal, ratio);
+    const radius = markerRadiusPixels(local.sigma, placed.depth, WorldModel.focalPixels(), ratio);
     const dot = DOT_PX * ratio;
 
     // Off-screen markers are not drawn and not counted.
@@ -406,10 +308,20 @@
     const shared = tricorder.radarShared;
     if (!shared || typeof shared.visibleTargets !== 'function') return;
 
-    const basis = cameraBasis();
-    const focal = focalPixels(width, height);
+    // One view for every layer: the canvas size and the real video shape.
+    WorldModel.setView({
+      width,
+      height,
+      videoWidth: video ? video.videoWidth : 0,
+      videoHeight: video ? video.videoHeight : 0
+    });
 
-    drawHorizon(basis, focal, width, height, ratio);
+    drawHorizon(width, ratio);
+
+    if (groundMap) {
+      groundMap.update(shared.pose && shared.pose.latitude, shared.pose && shared.pose.longitude);
+      groundMap.render(performance.now());
+    }
 
     // No range limit here: the 3D view has room for every target it can place.
     const rows = shared.visibleTargets();
@@ -428,7 +340,7 @@
     let drawn = 0;
     placeable.forEach(entry => {
       const opacity = shared.ageOpacity(entry.target);
-      if (drawTarget(entry.target, entry.local, basis, focal, width, height, ratio, opacity)) {
+      if (drawTarget(entry.target, entry.local, width, height, ratio, opacity)) {
         drawn += 1;
       }
     });
@@ -516,6 +428,7 @@
     // shows and hides itself so the shared view code stays untouched.
     if (panel) panel.hidden = !active;
     running = active;
+    if (groundMap) groundMap.setActive(active);
     if (active) {
       syncControls();
       startCamera();
@@ -538,6 +451,14 @@
     if (!canvas || typeof canvas.getContext !== 'function') return;
     context = canvas.getContext('2d');
     if (!context) return;
+
+    if (window.GroundMap) {
+      try {
+        groundMap = new window.GroundMap(panel);
+      } catch (_) {
+        groundMap = null;
+      }
+    }
 
     buildControls();
     render();
@@ -562,7 +483,7 @@
   }
 
   tricorder.onHeading = function (heading) {
-    if (finite(heading)) pose.heading = wrapDegrees(Number(heading));
+    if (finite(heading)) WorldModel.setHeading(Number(heading));
     if (typeof previous.onHeading === 'function') {
       try {
         previous.onHeading.apply(tricorder, arguments);
@@ -571,11 +492,7 @@
   };
 
   tricorder.onOrientationMatrix = function (matrix, displayRotation, declination) {
-    if (Array.isArray(matrix) && matrix.length === 9) {
-      pose.matrix = matrix.map(Number);
-      pose.displayRotation = finite(displayRotation) ? Number(displayRotation) : 0;
-      pose.declination = finite(declination) ? Number(declination) : 0;
-    }
+    WorldModel.setOrientation(matrix, displayRotation, declination);
     if (typeof previous.onOrientationMatrix === 'function') {
       try {
         previous.onOrientationMatrix.apply(tricorder, arguments);

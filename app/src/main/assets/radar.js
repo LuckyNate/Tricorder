@@ -1,7 +1,6 @@
 (() => {
   'use strict';
 
-  const EARTH_METERS_PER_DEGREE = 111320;
   const MIN_SOLVE_SAMPLES = 3;
   const MIN_SOLVE_SPAN_METERS = 3;
   const MAX_SOLVE_RESIDUAL = 4;
@@ -41,13 +40,14 @@
     return Number.isFinite(Number(value));
   }
 
+  // One spatial model: world-model.js owns the conversion between a place on
+  // the Earth and metres east and north.
   function toEnu(latitude, longitude, origin) {
     if (!origin || !finite(latitude) || !finite(longitude)) return null;
-    const radians = (origin.latitude * Math.PI) / 180;
-    return {
-      x: (Number(longitude) - origin.longitude) * EARTH_METERS_PER_DEGREE * Math.cos(radians),
-      y: (Number(latitude) - origin.latitude) * EARTH_METERS_PER_DEGREE
-    };
+    const world = typeof window === 'undefined' ? null : window.WorldModel;
+    if (!world || typeof world.geoToEnu !== 'function') return null;
+    const point = world.geoToEnu(origin.latitude, origin.longitude, latitude, longitude);
+    return point ? { x: point.east, y: point.north } : null;
   }
 
   function distanceFor(kind, rssi, txPower) {

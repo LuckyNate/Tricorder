@@ -61,7 +61,6 @@
   const DETECTION_SYNC_MS = 400;
   const DETECTION_RING_POINTS = 48;
   const DETECTION_HALO_MAX_PX = 160;
-  const METERS_PER_DEGREE = 111320;
   const EARTH_RADIUS_METERS = 6371000;
   const WEB_MERCATOR_CIRCUMFERENCE_METERS = 40075016.686;
   const MAX_WEB_MERCATOR_ZOOM = 22;
@@ -401,10 +400,6 @@
     ) / (512 * Math.pow(2, clamped));
   }
 
-  function longitudeScale(latitude) {
-    return METERS_PER_DEGREE * Math.cos((Number(latitude) * Math.PI) / 180);
-  }
-
   // A ring of possible places, used when range is known but the direction is not.
   function ringCoordinates(latitude, longitude, radiusMeters) {
     const coordinates = [];
@@ -454,6 +449,9 @@
 
   function syncDetectionLayers() {
     if (!map || typeof map.getSource !== 'function') return;
+    // One spatial model: world-model.js owns places on the Earth to metres.
+    const world = window.WorldModel;
+    if (!world || typeof world.enuToGeo !== 'function') return;
     const detectionSource = map.getSource(DETECTION_SOURCE_ID);
     const ringSource = map.getSource(DETECTION_RING_SOURCE_ID);
     if (!detectionSource || !ringSource) return;
@@ -474,16 +472,16 @@
           : 0.8;
         const spread = Number.isFinite(opacity) ? opacity : 0.8;
         const placed = shared.relativeToPhone(target);
+        const point = placed && finite(placed.dx) && finite(placed.dy)
+          ? world.enuToGeo(latitude, longitude, placed.dx, placed.dy)
+          : null;
 
-        if (placed && finite(placed.dx) && finite(placed.dy)) {
+        if (point) {
           detectionFeatures.push({
             type: 'Feature',
             geometry: {
               type: 'Point',
-              coordinates: [
-                longitude + Number(placed.dx) / longitudeScale(latitude),
-                latitude + Number(placed.dy) / METERS_PER_DEGREE
-              ]
+              coordinates: [point.longitude, point.latitude]
             },
             properties: {
               color,
