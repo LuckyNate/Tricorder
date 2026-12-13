@@ -49,8 +49,6 @@
     displayRotation: 0,
     declination: 0,
     eyeHeight: DEFAULT_EYE_HEIGHT_METERS,
-    // Focal length and sensor size in millimetres, from Android Camera2.
-    optics: null,
     view: { width: 1, height: 1, videoWidth: 16, videoHeight: 9 }
   };
 
@@ -147,14 +145,12 @@
 
   // ----- camera optics and screen -----
 
-  // The camera sensor keeps its shape. The video frame can be turned on its
-  // side and can be a centre crop, so the field of view belongs to the long and
-  // short sides of the frame, not to fixed horizontal and vertical sides.
+  // The page camera has no lens data, so this is only the field of view used
+  // while ARCore is not tracking. ARCore gives the real lens while it runs.
   //
-  // Sensor 5.76 x 4.29 mm with a 4 mm lens gives 71.5 degrees across the long
-  // side. A portrait frame then has 71.5 degrees from top to bottom and about
-  // 44 degrees across. Reading 71.5 degrees as the width instead makes the
-  // ground look squashed and the tiles look stretched.
+  // The video frame can be turned on its side and can be a centre crop, so the
+  // field of view belongs to the long and short sides of the frame, not to
+  // fixed horizontal and vertical sides.
   function fieldOfView() {
     const view = state.view;
     const videoWidth = Math.max(1, Number(view.videoWidth) || 16);
@@ -162,15 +158,7 @@
     const longPixels = Math.max(videoWidth, videoHeight);
     const shortPixels = Math.min(videoWidth, videoHeight);
     const landscape = videoWidth >= videoHeight;
-    const optics = state.optics;
-
-    let longField;
-    if (optics && optics.focalLengthMm > 0) {
-      const sensorLong = Math.max(optics.sensorWidthMm, optics.sensorHeightMm);
-      longField = (2 * Math.atan((sensorLong / 2) / optics.focalLengthMm)) / DEG;
-    } else {
-      longField = DEFAULT_HORIZONTAL_FOV_DEGREES;
-    }
+    const longField = DEFAULT_HORIZONTAL_FOV_DEGREES;
 
     const shortField = (2 * Math.atan(
       Math.tan((longField * DEG) / 2) * (shortPixels / longPixels)
@@ -178,8 +166,7 @@
 
     return {
       horizontal: landscape ? longField : shortField,
-      vertical: landscape ? shortField : longField,
-      source: optics && optics.focalLengthMm > 0 ? 'sensor' : 'fallback'
+      vertical: landscape ? shortField : longField
     };
   }
 
@@ -250,15 +237,6 @@
     return true;
   }
 
-  function setCameraOptics(focalLengthMm, sensorWidthMm, sensorHeightMm) {
-    const focal = Number(focalLengthMm);
-    const width = Number(sensorWidthMm);
-    const height = Number(sensorHeightMm);
-    if (!(focal > 0) || !(width > 0) || !(height > 0)) return false;
-    state.optics = { focalLengthMm: focal, sensorWidthMm: width, sensorHeightMm: height };
-    return true;
-  }
-
   // One ARCore frame: the camera direction, the real lens, the picture size and
   // the height of the camera above the floor it found.
   function setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, tracking) {
@@ -320,7 +298,6 @@
     setHeading,
     setOrientation,
     setEyeHeight,
-    setCameraOptics,
     setView,
     setArPose,
     setArSession,
@@ -333,11 +310,7 @@
 
   window.WorldModel = api;
 
-  // Android sends the rear camera lens once the page is ready.
   const tricorder = window.Tricorder || (window.Tricorder = {});
-  tricorder.onCameraOptics = function (focalLengthMm, sensorWidthMm, sensorHeightMm) {
-    return api.setCameraOptics(focalLengthMm, sensorWidthMm, sensorHeightMm);
-  };
 
   tricorder.onArPose = function (matrix, focalPx, imageWidth, imageHeight, eyeHeight, tracking) {
     return api.setArPose(matrix, focalPx, imageWidth, imageHeight, eyeHeight, tracking);

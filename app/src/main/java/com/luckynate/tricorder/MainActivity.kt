@@ -14,8 +14,6 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -156,7 +154,6 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
                     pageReady = true
                     restoreStateIfAvailable()
                     flushPendingStatus()
-                    sendCameraOptics()
                     handler.removeCallbacks(stateSnapshotLoop)
                     handler.postDelayed(stateSnapshotLoop, STATE_SNAPSHOT_INTERVAL_MS)
                 }
@@ -744,50 +741,6 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
         runOnUiThread { webView.evaluateJavascript(script, null) }
     }
 
-    private data class CameraOptics(
-        val focalLengthMm: Double,
-        val sensorWidthMm: Double,
-        val sensorHeightMm: Double
-    )
-
-    // The web view needs the real lens, so the ground map and the markers use
-    // the same field of view as the camera picture.
-    private fun sendCameraOptics() {
-        val optics = rearCameraOptics() ?: return
-        val script = "window.Tricorder && window.Tricorder.onCameraOptics && " +
-            "window.Tricorder.onCameraOptics(${optics.focalLengthMm},${optics.sensorWidthMm},${optics.sensorHeightMm});"
-        runOnUiThread { webView.evaluateJavascript(script, null) }
-    }
-
-    private fun rearCameraOptics(): CameraOptics? {
-        return try {
-            val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val rear = manager.cameraIdList.firstOrNull { candidate ->
-                try {
-                    manager.getCameraCharacteristics(candidate)
-                        .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-                } catch (_: Exception) {
-                    false
-                }
-            } ?: return null
-
-            val characteristics = manager.getCameraCharacteristics(rear)
-            val focal = characteristics
-                .get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-                ?.minOrNull() ?: return null
-            val physical = characteristics
-                .get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
-            if (!(focal > 0f) || !(physical.width > 0f) || !(physical.height > 0f)) return null
-
-            CameraOptics(
-                focal.toDouble(),
-                physical.width.toDouble(),
-                physical.height.toDouble()
-            )
-        } catch (_: Exception) {
-            null
-        }
-    }
 
     private fun sendHeading() {
         val heading = latestHeadingDegrees ?: return
