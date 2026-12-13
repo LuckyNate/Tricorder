@@ -732,6 +732,30 @@
     }
   }
 
+  // Other views project the same solved targets. They read this instead of
+  // building a second location model, so range and layer switches stay shared.
+  tricorder.radarShared = {
+    pose,
+    targets,
+    relativeToPhone,
+    summaryFor,
+    ageOpacity,
+    visibleTargets,
+    RANGE_OPTIONS,
+    getRange: () => state.range,
+    getLayers: () => state.layers,
+    setRange: meters => {
+      if (!RANGE_OPTIONS.includes(meters)) return;
+      state.range = meters;
+      syncControls(document);
+    },
+    toggleLayer: kind => {
+      if (!Object.prototype.hasOwnProperty.call(state.layers, kind)) return;
+      state.layers[kind] = !state.layers[kind];
+      syncControls(document);
+    }
+  };
+
   function init() {
     const panel = document.getElementById('radar');
     if (!panel) return;
