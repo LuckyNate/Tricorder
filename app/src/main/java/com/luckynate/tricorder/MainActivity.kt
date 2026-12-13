@@ -81,6 +81,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
     private var lastRadioFrameAtMs = 0L
     private val availabilityStates = HashMap<String, String>()
     private var arCore: ArCoreController? = null
+    private var soundSensor: SoundSensor? = null
     private var pageReady = false
     private var recoveryAttempted = false
     private val pendingStatus = ArrayDeque<String>()
@@ -261,6 +262,9 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             needed += Manifest.permission.CAMERA
         }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed += Manifest.permission.RECORD_AUDIO
+        }
 
         if (needed.isNotEmpty()) {
             requestPermissions(needed.toTypedArray(), SENSOR_PERMISSION_REQUEST)
@@ -282,6 +286,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
     }
 
     private fun startSensors() {
+        startSound()
         startLocationUpdates()
         startHeadingUpdates()
         startWifiScanning()
@@ -289,6 +294,23 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
         startNearbyNetworkScanning()
         startRadioScanning()
         startSensorFrameLoop()
+    }
+
+    // The microphones run the whole time the app is in front, so the view has
+    // a stream of level and direction samples, not one reading.
+    private fun startSound() {
+        if (soundSensor == null) {
+            soundSensor = SoundSensor(this) { levelDb, bearing, confidence ->
+                sendSoundFrame(levelDb, bearing, confidence)
+            }
+        }
+        soundSensor?.start()
+    }
+
+    private fun sendSoundFrame(levelDb: Double, bearing: Double, confidence: Double) {
+        val script = "window.Tricorder && window.Tricorder.onSoundFrame && " +
+            "window.Tricorder.onSoundFrame($levelDb,$bearing,$confidence);"
+        runOnUiThread { webView.evaluateJavascript(script, null) }
     }
 
     private fun hasLocationPermission(): Boolean {
@@ -786,6 +808,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
     override fun onResume() {
         super.onResume()
         arCore?.onResume()
+        if (pageReady) soundSensor?.start()
         checkForUpdates()
         if (pageReady) {
             handler.removeCallbacks(stateSnapshotLoop)
@@ -806,6 +829,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
     override fun onPause() {
         super.onPause()
         arCore?.onPause()
+        soundSensor?.stop()
         requestStateSnapshot()
         handler.removeCallbacks(stateSnapshotLoop)
         handler.removeCallbacks(sensorFrameLoop)

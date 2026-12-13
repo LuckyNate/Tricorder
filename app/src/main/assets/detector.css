@@ -82,6 +82,13 @@
   font-size: 11px;
 }
 
+/* Sound is cyan, so it reads apart from Wi-Fi green and Bluetooth blue. */
+#soundChip {
+  width: 100%;
+  font-size: 11px;
+  color: #61f7f7;
+}
+
 #detectorList {
   flex: 1 1 auto;
   overflow-y: auto;
