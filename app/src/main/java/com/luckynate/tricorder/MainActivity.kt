@@ -792,6 +792,7 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
                 payload.posNorth.toDouble(),
                 payload.posUp.toDouble()
             )))
+            put("turn", payload.turnDegrees.toDouble())
         }
         val script = "window.Tricorder && window.Tricorder.onArPose && " +
             "window.Tricorder.onArPose($message);"

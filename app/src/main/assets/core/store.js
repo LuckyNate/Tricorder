@@ -34,7 +34,10 @@
 
   let origin = null;
   // Sample positions are relative to an anchor. In AR the anchor is where AR
-  // started, so a wave of the hand moves the sample by centimetres.
+  // started, so a wave of the hand moves the sample by centimetres. The anchor
+  // and every sample in AR are held in the AR world, which never moves. North is
+  // read ten times a second and changes, so the turn to north is put on a
+  // reading only when the reading is used. A reading never moves once taken.
   let arAnchor = null;
 
   const targets = new Map();
@@ -79,6 +82,39 @@
     return point ? { x: point.east, y: point.north } : null;
   }
 
+  // How far the AR world is turned from true north, in degrees east. Zero when
+  // AR is not running, because then every reading is already against true north.
+  function arTurnDegrees() {
+    const world = core.pose;
+    if (!world || typeof world.isArLive !== 'function' || !world.isArLive()) return 0;
+    const turn = typeof world.arTurn === 'function' ? Number(world.arTurn()) : 0;
+    return finite(turn) ? turn : 0;
+  }
+
+  // A place against true north, seen from the AR world. The AR world is turned
+  // from true north, so this is the opposite turn.
+  function intoArFrame(point) {
+    const radians = (arTurnDegrees() * Math.PI) / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    return {
+      x: point.x * cos + point.y * sin,
+      y: point.y * cos - point.x * sin
+    };
+  }
+
+  // A step in the AR world, seen against true north. This is the live correction:
+  // the newest north turns the newest answer, and no stored reading is touched.
+  function intoNorth(east, north) {
+    const radians = (arTurnDegrees() * Math.PI) / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    return {
+      x: east * cos - north * sin,
+      y: north * cos + east * sin
+    };
+  }
+
   // Where the phone stood for this reading, in metres east and north from the
   // origin, plus its height above the floor when ARCore found one.
   function samplePosition() {
@@ -93,7 +129,8 @@
     }
 
     if (!arAnchor) {
-      arAnchor = gps ? { x: gps.x - place.east, y: gps.y - place.north } : { x: 0, y: 0 };
+      const here = gps ? intoArFrame(gps) : { x: 0, y: 0 };
+      arAnchor = { x: here.x - place.east, y: here.y - place.north };
     }
 
     const floorKnown = typeof world.hasFloor === 'function' && world.hasFloor();
@@ -185,12 +222,14 @@
   // range. Wide direction gives a wide cloud, never a false exact point.
   function aimingCandidate(target) {
     if (!target || target.distance == null || !target.bearing) return null;
-    const here = observerPoint();
+    const here = currentPoint();
     if (!here) return null;
 
     const degrees = Number(target.bearing.bearing);
     if (!finite(degrees)) return null;
-    const step = geo.eastNorthFromBearing(degrees, target.distance);
+    // The sweep gives a direction against true north. The AR world is turned
+    // from true north, so the step is taken in the AR world.
+    const step = geo.eastNorthFromBearing(degrees + arTurnDegrees(), target.distance);
     if (!step) return null;
 
     const spread = Math.min(60, Number(target.bearing.spreadDegrees));
@@ -235,19 +274,30 @@
     });
   }
 
-  // The target's place relative to the phone right now.
+  // Where the phone is now, in the same metres as the stored samples.
+  function currentPoint() {
+    const world = core.pose;
+    const live = Boolean(world && typeof world.isArLive === 'function' && world.isArLive());
+    const place = live && typeof world.arPosition === 'function' ? world.arPosition() : null;
+    if (place) {
+      const anchor = arAnchor || { x: 0, y: 0 };
+      return { x: anchor.x + place.east, y: anchor.y + place.north };
+    }
+    return observerPoint();
+  }
+
+  // The target's place relative to the phone right now, against true north.
   function relativeToPhone(target) {
     if (!target || !target.estimate) return null;
-    const here = observerPoint();
+    const here = currentPoint();
     if (!here) return null;
 
-    const dx = target.estimate.x - here.x;
-    const dy = target.estimate.y - here.y;
+    const step = intoNorth(target.estimate.x - here.x, target.estimate.y - here.y);
     return {
-      dx,
-      dy,
-      distance: Math.hypot(dx, dy),
-      bearing: geo.bearingFromEastNorth(dx, dy),
+      dx: step.x,
+      dy: step.y,
+      distance: Math.hypot(step.x, step.y),
+      bearing: geo.bearingFromEastNorth(step.x, step.y),
       sigma: target.estimate.sigma,
       height: finite(target.estimate.z) ? Number(target.estimate.z) : null,
       heightSigma: finite(target.estimate.zSigma) ? Number(target.estimate.zSigma) : null
@@ -321,6 +371,8 @@
     setLocation,
     setHeading,
     samplePosition,
+    currentPoint,
+    arTurnDegrees,
     observe,
     ingestWifi,
     ingestBluetooth,

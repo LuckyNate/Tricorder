@@ -50,9 +50,15 @@ class ArPosePayload(
     val tracking: Boolean,
     // Where the camera is now, in metres east, north and up from the place AR
     // started. ARCore keeps this to about a centimetre while the phone moves.
+    // These metres are in the AR world itself, which never moves, so a change
+    // of north cannot move a reading that was already taken.
     val posEast: Float,
     val posNorth: Float,
-    val posUp: Float
+    val posUp: Float,
+    // How far the AR world is turned from true north, in degrees east. The page
+    // turns a reading by this when it uses it, so the reading is always shown
+    // against the newest north.
+    val turnDegrees: Float
 )
 
 // ARCore tracking for the AR 3D view.
@@ -288,9 +294,11 @@ class ArCoreController(
         val floor = floorY
         val eyeHeight = if (floor != null) (pose.translation[1] - floor).coerceIn(0.3f, 2.6f) else 0f
 
-        // The camera's place in the same east, north, up frame as the markers.
+        // The camera's place, kept in the AR world and not turned by north. The
+        // direction of the world changes ten times a second, and a reading must
+        // not move when it does. The page turns it when it uses it.
         val translation = pose.translation
-        val place = toEnu(floatArrayOf(translation[0], translation[1], translation[2]), offset)
+        val place = toEnu(floatArrayOf(translation[0], translation[1], translation[2]), 0f)
 
         onPose(
             ArPosePayload(
@@ -303,7 +311,8 @@ class ArCoreController(
                 true,
                 place[0],
                 place[1],
-                place[2]
+                place[2],
+                offset
             )
         )
     }

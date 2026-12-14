@@ -83,6 +83,12 @@ Target    { key, kind, name, samples[], estimate|null, lastSeen, live }
   reading, so it never jumps.
 - No direction reading is a reason to send no pose. The picture starts at once
   and the world turns to north when the first reading lands.
+- Every reading keeps its place in the AR world, which never moves. The turn to
+  north is live, so it is put on a reading only when the reading is used, and
+  never when it is taken. A change of north can therefore not move a reading
+  that was already taken, and readings taken a minute apart still fit together.
+- The height of the camera, the range of a target and its spread do not depend
+  on north. Only the direction is turned, once, at the moment it is shown.
 - The AR view must always state one of: `Starting AR`, `No ARCore on this
   phone`, `Move the phone to find the floor`, `Tracking lost`, or nothing.
 - `position` is metres east, north and up from the AR start, to about 1 cm. It

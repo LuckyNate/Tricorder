@@ -26,8 +26,14 @@
     focalPixels: 0,
     imageWidth: 0,
     imageHeight: 0,
-    // Where the camera is, in metres east, north and up from the AR start.
-    position: null
+    // Where the camera is, in metres east, north and up from the AR start, in
+    // the AR world itself. This frame never moves, so a reading taken here keeps
+    // its place when the world turns to north.
+    position: null,
+    // How far the AR world is turned from true north, in degrees east. North is
+    // read ten times a second, so this value changes while AR runs. A reading is
+    // turned by it when the reading is used, never when it is taken.
+    turn: 0
   };
 
   const state = {
@@ -224,6 +230,10 @@
 
     ar.tracking = payload.tracking === true || payload.tracking === 'true';
 
+    // The turn of the AR world against true north. It is used on every reading,
+    // so the newest reading of north is the one that counts.
+    if (finite(payload.turn)) ar.turn = wrapDegrees(Number(payload.turn));
+
     // The camera height is used only when ARCore found the floor.
     state.floorKnown = payload.floor === true || payload.floor === 'true';
     if (state.floorKnown && finite(payload.eyeHeight)) {
@@ -252,6 +262,7 @@
       ar.imageWidth = 0;
       ar.imageHeight = 0;
       ar.position = null;
+      ar.turn = 0;
       state.floorKnown = false;
     }
     return next;
@@ -285,6 +296,7 @@
     isArTracking: () => ar.tracking,
     hasFloor: () => state.floorKnown,
     arPosition: () => (ar.position ? { ...ar.position } : null),
+    arTurn: () => ar.turn,
     eyeHeightMeters: () => state.eyeHeight,
     viewSize: () => ({ ...state.view }),
     hasOrientationMatrix: () => Array.isArray(state.matrix) && state.matrix.length === 9,
