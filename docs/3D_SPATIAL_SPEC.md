@@ -82,11 +82,9 @@ radiusY = atan2(verticalUncertainty, depth) * fy
 
 This preserves physical scaling with distance instead of using arbitrary pixel sizes.
 
-## AR ground map
+## No map in AR 3D
 
-MapLibre is a geometry/elevation data source in 3D mode. Visible road/path/rail/water coordinates are read from the loaded map sources. Each map coordinate receives its actual terrain elevation where available, is converted through the same geographic-to-ENU formula used by the rest of the world model, then projected through the same camera model as detections.
-
-The ordinary 2D map remains available as the source viewport so MapLibre can keep its source tiles loaded. It is not transformed into the camera view and does not define 3D placement.
+AR 3D draws no map. The view shows the live camera picture and the detected devices at their place in 3D space, and nothing else on the ground. The ordinary 2D map stays a separate view.
 
 ## Runtime structure
 

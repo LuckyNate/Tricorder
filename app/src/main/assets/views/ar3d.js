@@ -1,5 +1,5 @@
-// AR 3D view: the rear camera picture with the map on the ground and the radar
-// targets drawn over it.
+// AR 3D view: the rear camera picture with the detected devices drawn in 3D
+// space over it. No map is drawn here.
 //
 // One target model: this file reads the solved targets from core/store.js. It
 // never solves a position of its own.
@@ -18,7 +18,7 @@
   const core = window.TricorderCore;
   const store = core.store;
 
-  // A draw costs a full clear, a projection of every target and a map plane.
+  // A draw costs a full clear and a projection of every target.
   // Ten draws a second keep up with the fastest reading, and a still phone
   // costs one draw a second.
   const RENDER_INTERVAL_MS = 100;
@@ -33,8 +33,6 @@
   const CAMERA_PICTURE_TIMEOUT_MS = 2500;
 
   const tricorder = window.Tricorder || (window.Tricorder = {});
-
-  let groundMap = null;
 
   // ARCore runs on the native side and owns the camera. While it tracks, this
   // view draws its overlays and leaves the picture alone.
@@ -357,14 +355,6 @@
 
     drawHorizon(width, ratio);
 
-    if (groundMap) {
-      groundMap.setActive(floorReady);
-      if (floorReady) {
-        groundMap.update(shared.pose && shared.pose.latitude, shared.pose && shared.pose.longitude);
-        groundMap.render(performance.now());
-      }
-    }
-
     // No range limit here: the 3D view has room for every target it can place.
     const rows = shared.visibleTargets();
     const placeable = [];
@@ -580,7 +570,6 @@
     // shows and hides itself so the shared view code stays untouched.
     if (panel) panel.hidden = !active;
     running = active;
-    if (groundMap) groundMap.setActive(active);
     if (active) {
       syncControls();
       const armed = requestAr();
@@ -605,14 +594,6 @@
     if (!canvas || typeof canvas.getContext !== 'function') return;
     context = canvas.getContext('2d');
     if (!context) return;
-
-    if (window.GroundMap) {
-      try {
-        groundMap = new window.GroundMap(panel);
-      } catch (_) {
-        groundMap = null;
-      }
-    }
 
     buildControls();
     render();
