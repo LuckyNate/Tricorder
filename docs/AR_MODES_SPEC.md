@@ -72,6 +72,17 @@ Target    { key, kind, name, samples[], estimate|null, lastSeen, live }
   treated as missing, and the view says so.
 - ARCore owns the camera direction, the lens and the floor while it tracks. The
   sensor matrix and the compass stand aside (`pose.js` already does this).
+- The turn of the AR world against true north is **live, ten times a second**,
+  like every other reading. It is never taken once and kept. The turn is the
+  bearing of a phone axis in the AR world, minus the true bearing of the same
+  axis. Any axis gives the turn, so a flat, upright or tipped phone all work;
+  the axis closest to horizontal is used.
+- The GPS course sets the turn while it is fresh (under 3 s) and the phone moves
+  (speed 0.5 m/s or more), because it has no magnetic error. The compass matrix
+  sets it at every other time. The world eases to a new turn at most 2° per
+  reading, so it never jumps.
+- No direction reading is a reason to send no pose. The picture starts at once
+  and the world turns to north when the first reading lands.
 - The AR view must always state one of: `Starting AR`, `No ARCore on this
   phone`, `Move the phone to find the floor`, `Tracking lost`, or nothing.
 - `position` is metres east, north and up from the AR start, to about 1 cm. It

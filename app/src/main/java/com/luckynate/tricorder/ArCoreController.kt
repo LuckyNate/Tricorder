@@ -22,10 +22,22 @@ import com.google.ar.core.exceptions.UnavailableSdkTooOldException
 import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sign
 import kotlin.math.sin
+
+// The direction of the AR world against north, kept live at ten readings a
+// second, like every other reading in the app.
+private const val DIRECTION_INTERVAL_NANOS = 100_000_000L
+// A large compass error is turned down a little at each tick, so the world eases
+// to north instead of jumping.
+private const val DIRECTION_STEP_DEGREES = 2f
+// The GPS course may set the world only while the camera is within 60 degrees of
+// the horizon. A steeper phone does not point the way you walk.
+private const val COURSE_MIN_HORIZONTAL = 0.5f
 
 class ArPosePayload(
     val matrix: FloatArray,
@@ -54,7 +66,14 @@ class ArPosePayload(
 // page keeps one projection, so the ground map and the markers stay together.
 class ArCoreController(
     private val activity: Activity,
-    private val headingDegrees: () -> Float?,
+    // The rotation-vector matrix, whose rows map a device axis to east, north
+    // and up. Its north works at any tilt.
+    private val deviceToWorld: () -> FloatArray?,
+    // True north minus magnetic north, in degrees.
+    private val declinationDegrees: () -> Float,
+    // The way you travel, in degrees east of true north. Android gives a course
+    // only while the phone moves, so a stale one is not sent.
+    private val travelCourseDegrees: () -> Float?,
     private val onStatus: (String) -> Unit,
     private val onPose: (ArPosePayload) -> Unit,
     private val onTrackingChanged: (Boolean) -> Unit,
@@ -70,7 +89,8 @@ class ArCoreController(
     private var trackingSent = false
     private var floorY: Float? = null
     private var yawOffsetDegrees: Float? = null
-    private var levelPrompted = false
+    private var lastCalibrationOffset: Float? = null
+    private var lastDirectionNanos = 0L
     private var lastSendNanos = 0L
 
     init {
@@ -113,7 +133,8 @@ class ArCoreController(
         running = true
         floorY = null
         yawOffsetDegrees = null
-        levelPrompted = false
+        lastCalibrationOffset = null
+        lastDirectionNanos = 0L
         lastSendNanos = 0L
 
         // Tell the page that ARCore is running now, not when tracking starts.
@@ -144,6 +165,7 @@ class ArCoreController(
         session = null
         floorY = null
         yawOffsetDegrees = null
+        lastCalibrationOffset = null
         if (trackingSent) {
             trackingSent = false
             onTrackingChanged(false)
@@ -251,7 +273,7 @@ class ArCoreController(
 
         val pose = camera.displayOrientedPose
         updateFloor(frame)
-        val offset = yawOffset(pose) ?: return
+        val offset = updateDirection(pose, now)
 
         val intrinsics = try {
             camera.imageIntrinsics
@@ -297,30 +319,124 @@ class ArCoreController(
         if (lowest != null) floorY = lowest
     }
 
-    // The AR world starts at whatever direction the phone faced. Turn it once,
-    // at the start, so its north matches the compass north.
+    // How far the AR world must turn so that its north matches true north. The
+    // value is worked out ten times a second and eases to the new answer.
     //
-    // The take is made only while the phone is close to level. A compass on a
-    // tipped phone reports the top of the phone, not the way the camera looks,
-    // so a tipped take turns the whole AR world by the wrong angle.
-    private fun yawOffset(pose: Pose): Float? {
-        yawOffsetDegrees?.let { return it }
-        val heading = headingDegrees()
-        val forward = rotate(pose, 0f, 0f, -1f)
-        val tipped = kotlin.math.abs(forward[1]) > 0.26f
-        if (heading == null || tipped) {
-            if (!levelPrompted) {
-                levelPrompted = true
-                onStatus("Hold the phone level to set the direction")
+    // The turn is the bearing of a phone axis in the AR world, minus the bearing
+    // of the same axis from the compass. Any axis gives the same turn, so the
+    // phone may lie flat, stand up or tip: north still comes out.
+    //
+    // The GPS course beats the compass while you walk, because it has no
+    // magnetic error. It gives the way you travel, so it sets the turn only when
+    // the camera looks near the horizon.
+    private fun updateDirection(pose: Pose, now: Long): Float {
+        if (now - lastDirectionNanos >= DIRECTION_INTERVAL_NANOS) {
+            lastDirectionNanos = now
+            val reading = readDirection(pose)
+            if (reading != null) {
+                val turn = wrapDegrees(reading.second - reading.first)
+                yawOffsetDegrees = smoothTowards(yawOffsetDegrees, turn)
+                reportCalibration(reading.first)
             }
-            return null
+        }
+        // No north yet is no reason to lose the picture. The world keeps the
+        // direction ARCore chose, and turns to north as soon as a reading lands.
+        return yawOffsetDegrees ?: 0f
+    }
+
+    // The true bearing of a phone axis, and the bearing of that same axis in the
+    // AR world. The pair gives the turn.
+    private fun readDirection(pose: Pose): Pair<Float, Float>? {
+        val camera = rotate(pose, 0f, 0f, -1f)
+        val course = travelCourseDegrees()
+        if (course != null && hypot(camera[0], camera[2]) > COURSE_MIN_HORIZONTAL) {
+            val arBearing = bearingOf(camera)
+            if (arBearing != null) return Pair(course, arBearing)
         }
 
-        val arBearing = Math.toDegrees(atan2(forward[0], -forward[2]).toDouble()).toFloat()
-        val offset = ((arBearing - heading) % 360f + 360f) % 360f
-        yawOffsetDegrees = offset
+        val matrix = deviceToWorld() ?: return null
+        if (matrix.size != 9) return null
+        val declination = declinationDegrees()
+
+        // The axis closest to horizontal gives the surest bearing. A phone lying
+        // flat has two vertical axes and one good one; this finds the good one.
+        var best: Pair<Float, Float>? = null
+        var widest = 0f
+        for (axis in screenAxes(displayRotation())) {
+            val ar = rotate(pose, axis.screen[0], axis.screen[1], axis.screen[2])
+            val horizontal = hypot(ar[0], ar[2])
+            if (horizontal <= widest) continue
+            val arBearing = bearingOf(ar) ?: continue
+            val magnetic = bearingOf(matrix, axis.device) ?: continue
+            widest = horizontal
+            best = Pair(wrapDegrees(magnetic + declination), arBearing)
+        }
+        return best
+    }
+
+    private class ScreenAxis(val screen: FloatArray, val device: FloatArray)
+
+    // The screen axes, once in ARCore display coordinates and once in device
+    // coordinates. The display can turn the screen axes away from the device.
+    private fun screenAxes(display: Int): List<ScreenAxis> {
+        val right = when (display) {
+            Surface.ROTATION_90 -> floatArrayOf(0f, 1f, 0f)
+            Surface.ROTATION_180 -> floatArrayOf(-1f, 0f, 0f)
+            Surface.ROTATION_270 -> floatArrayOf(0f, -1f, 0f)
+            else -> floatArrayOf(1f, 0f, 0f)
+        }
+        val up = when (display) {
+            Surface.ROTATION_90 -> floatArrayOf(-1f, 0f, 0f)
+            Surface.ROTATION_180 -> floatArrayOf(0f, -1f, 0f)
+            Surface.ROTATION_270 -> floatArrayOf(1f, 0f, 0f)
+            else -> floatArrayOf(0f, 1f, 0f)
+        }
+        return listOf(
+            ScreenAxis(floatArrayOf(1f, 0f, 0f), right),
+            ScreenAxis(floatArrayOf(0f, 1f, 0f), up),
+            ScreenAxis(floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 0f, 1f))
+        )
+    }
+
+    // The bearing of a direction in the AR world, in degrees east of its north.
+    private fun bearingOf(direction: FloatArray): Float? {
+        if (hypot(direction[0], direction[2]) < 1e-4f) return null
+        return Math.toDegrees(atan2(direction[0], -direction[2]).toDouble()).toFloat()
+    }
+
+    // The bearing of a device axis, from the rotation-vector matrix whose rows
+    // are east, north and up.
+    private fun bearingOf(matrix: FloatArray, device: FloatArray): Float? {
+        val east = matrix[0] * device[0] + matrix[1] * device[1] + matrix[2] * device[2]
+        val north = matrix[3] * device[0] + matrix[4] * device[1] + matrix[5] * device[2]
+        if (hypot(east, north) < 1e-4f) return null
+        return Math.toDegrees(atan2(east, north).toDouble()).toFloat()
+    }
+
+    private fun smoothTowards(applied: Float?, target: Float): Float {
+        if (applied == null) return target
+        val turn = shortestTurn(applied, target)
+        if (abs(turn) <= DIRECTION_STEP_DEGREES) return target
+        return wrapDegrees(applied + sign(turn) * DIRECTION_STEP_DEGREES)
+    }
+
+    private fun shortestTurn(from: Float, to: Float): Float {
+        val turn = wrapDegrees(to - from)
+        return if (turn > 180f) turn - 360f else turn
+    }
+
+    private fun wrapDegrees(value: Float): Float {
+        return ((value % 360f) + 360f) % 360f
+    }
+
+    // The calibration line shows the compass reading and the turn of the world.
+    // The turn moves slowly, so the line is sent only when it moves.
+    private fun reportCalibration(heading: Float) {
+        val offset = yawOffsetDegrees ?: return
+        val last = lastCalibrationOffset
+        if (last != null && abs(shortestTurn(last, offset)) < 1f) return
+        lastCalibrationOffset = offset
         onCalibration(heading, offset)
-        return offset
     }
 
     private fun orientationMatrix(pose: Pose, offsetDegrees: Float): FloatArray {

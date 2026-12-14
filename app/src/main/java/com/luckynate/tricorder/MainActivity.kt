@@ -185,7 +185,9 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
 
         arCore = ArCoreController(
             this,
-            { latestHeadingDegrees },
+            { latestRotationMatrix },
+            { geomagneticDeclinationDegrees() },
+            { travelCourseDegrees() },
             { message -> sendStatus(message) },
             { payload -> sendArPose(payload) },
             { tracking ->
@@ -454,6 +456,17 @@ class MainActivity : Activity(), LocationListener, SensorEventListener {
             latestLocation = Location(best)
             recordLocationHistory(latestLocation!!)
         }
+    }
+
+    // The way you travel, in degrees east of true north. Android gives a course
+    // only while the phone moves, so an old one is refused. The AR view uses it
+    // as its direction, because it has no magnetic error.
+    private fun travelCourseDegrees(): Float? {
+        val location = latestLocation ?: return null
+        if (!location.hasBearing() || location.speed < 0.5f) return null
+        val age = SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
+        if (age > 3_000_000_000L) return null
+        return ((location.bearing % 360f) + 360f) % 360f
     }
 
     private fun updateMotionHeadingFallback() {

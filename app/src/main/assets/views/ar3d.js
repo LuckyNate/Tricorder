@@ -516,7 +516,7 @@
     }
     const heading = Math.round(((arCalibration.heading % 360) + 360) % 360);
     const offset = Math.round(((arCalibration.offset % 360) + 360) % 360);
-    line.textContent = `Compass ${heading}\u00b0 \u00b7 AR start turned ${offset}\u00b0`;
+    line.textContent = `Compass ${heading}\u00b0 \u00b7 AR world turned ${offset}\u00b0`;
   }
 
   core.bridge.on('arCalibration', calibration => {
