@@ -126,7 +126,15 @@ class ArCoreController(
     }
 
     fun start() {
-        if (running) return
+        if (running) {
+            // AR is already on. A page that lost its state, because the view
+            // was left and entered again or the page was reloaded, waits for
+            // the news that AR is live. Send it again instead of returning
+            // without a word, so the page stops its own camera and shows the
+            // AR picture.
+            announceLive()
+            return
+        }
         wanted = true
         if (!cameraGranted()) {
             failStart("Camera permission is needed for AR")
@@ -169,14 +177,18 @@ class ArCoreController(
         view.visibility = View.VISIBLE
         view.onResume()
 
-        // Tell the page that ARCore is running now, not when tracking starts.
-        // The page then stops its own camera and shows the AR picture. Before
-        // this, a tipped phone left the page waiting for a message that never
-        // came.
-        if (!trackingSent) {
-            trackingSent = true
-            onTrackingChanged(true)
-        }
+        announceLive()
+    }
+
+    // Tell the page that ARCore is running now, not when tracking starts. The
+    // page then stops its own camera and shows the AR picture. Before this, a
+    // tipped phone left the page waiting for a message that never came.
+    //
+    // The message is safe to send twice: the page only turns its own camera
+    // off and shows the AR picture again.
+    private fun announceLive() {
+        trackingSent = true
+        onTrackingChanged(true)
     }
 
     // Tell the page that AR is not running, so it can show its own camera view
