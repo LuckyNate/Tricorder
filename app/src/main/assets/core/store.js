@@ -336,16 +336,21 @@
     return 0.25 + 0.65 * fresh;
   }
 
+  // A missing place has three different causes, and they are not the same
+  // thing. Say which one it is instead of one word for all of them.
   function summaryFor(target) {
     const placed = relativeToPhone(target);
     const format = core.format;
     if (placed) {
       return `${format.metres(placed.distance)} · ${format.degrees(placed.bearing)} ${format.spread(placed.sigma)}`;
     }
+    // No strength was ever measured, so no range can be worked out.
+    if (!finite(target.rssi)) return 'no signal';
     if (target.distance != null) {
-      return `${format.metres(target.distance)} ${format.spread(target.sigma)}`;
+      // Range is known. The direction needs a turn of the phone, and it has none.
+      return `${format.metres(target.distance)} · no direction`;
     }
-    return 'unresolved';
+    return 'no range';
   }
 
   function setRange(meters) {
