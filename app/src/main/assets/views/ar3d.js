@@ -4,9 +4,12 @@
 // One target model: this file reads the solved targets from core/store.js. It
 // never solves a position of its own.
 //
-// One spatial model: every camera direction, eye height, field of view and
-// projection comes from core/pose.js. This file adds no offsets, no CSS
-// rotations and no second copy of that maths.
+// One spatial model: every camera direction, field of view and projection comes
+// from core/pose.js. This file adds no offsets, no CSS rotations and no second
+// copy of that maths.
+//
+// A device is placed by its bearing and its distance from the phone. No floor,
+// no eye height and no horizon line are needed for that.
 
 (() => {
   'use strict';
@@ -26,7 +29,6 @@
   const MIN_MARKER_PX = 7;
   const MAX_MARKER_PX = 90;
   const DOT_PX = 4;
-  const HORIZON_METERS = 300;
   // The phone's web view can hold the camera request open. These limits keep
   // the view usable instead of waiting forever.
   const CAMERA_START_TIMEOUT_MS = 8000;
@@ -78,13 +80,6 @@
 
   function setEmptyText() {
     if (!empty) return;
-    // The ground and the markers sit on the floor ARCore finds. Without it the
-    // height would be a guess, so the view says what is missing.
-    if (WorldModel.isArLive() && !WorldModel.hasFloor()) {
-      empty.hidden = false;
-      empty.textContent = 'Move the phone to find the floor';
-      return;
-    }
     if (arArmed && !WorldModel.isArLive()) {
       empty.hidden = false;
       empty.textContent = 'Starting AR tracking';
@@ -198,28 +193,6 @@
 
   // ----- drawing -----
 
-  function drawHorizon(width, ratio) {
-    const basis = WorldModel.cameraBasis();
-    const groundLength = Math.hypot(basis.forward.x, basis.forward.z);
-    if (!(groundLength > 0.001)) return;
-
-    const placed = WorldModel.project({
-      x: (basis.forward.x / groundLength) * HORIZON_METERS,
-      y: 0,
-      z: (basis.forward.z / groundLength) * HORIZON_METERS
-    });
-    if (!placed) return;
-
-    context.save();
-    context.strokeStyle = 'rgba(57, 211, 83, 0.30)';
-    context.lineWidth = 1 * ratio;
-    context.beginPath();
-    context.moveTo(0, placed.y);
-    context.lineTo(width, placed.y);
-    context.stroke();
-    context.restore();
-  }
-
   function markerRadiusPixels(sigma, depth, focal, ratio) {
     const meters = Math.max(0.3, Number(sigma) || 0);
     const radius = Math.atan2(meters, Math.max(WorldModel.NEAR_PLANE_METERS, depth)) * focal;
@@ -228,13 +201,11 @@
 
   function drawTarget(target, local, width, height, ratio, opacity) {
     const radians = local.bearing * DEG;
-    const eye = WorldModel.eyeHeightMeters();
-    // A solved height puts the marker on the device itself. Without one the
-    // marker stays on the floor under it, and says so in its label.
-    const solved = finite(local.height) ? Number(local.height) : null;
+    // The marker sits level with the camera, at the bearing and the distance of
+    // the device. Height is not measured here, so none is drawn or guessed.
     const point = {
       x: Math.sin(radians) * local.distance,
-      y: solved == null ? -eye : solved - eye,
+      y: 0,
       z: Math.cos(radians) * local.distance
     };
 
@@ -267,11 +238,7 @@
     context.fill();
 
     const label = `${target.name}`;
-    const upSigma = finite(local.heightSigma) ? Number(local.heightSigma) : null;
-    const meta = solved == null
-      ? `${Math.round(local.distance)} m · ±${Math.round(local.sigma)} m · on floor`
-      : `${Math.round(local.distance)} m · ±${Math.round(local.sigma)} m · ${solved.toFixed(1)} m up` +
-        (upSigma == null ? '' : ` ±${upSigma.toFixed(1)} m`);
+    const meta = `${Math.round(local.distance)} m · ±${Math.round(local.sigma)} m`;
 
     context.font = `${Math.round(12 * ratio)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     context.textAlign = 'center';
@@ -350,11 +317,6 @@
       videoHeight: video ? video.videoHeight : 0
     });
 
-    // Everything on the ground needs the measured floor height.
-    const floorReady = !WorldModel.isArLive() || WorldModel.hasFloor();
-
-    drawHorizon(width, ratio);
-
     // No range limit here: the 3D view has room for every target it can place.
     const rows = shared.visibleTargets();
     const placeable = [];
@@ -370,14 +332,12 @@
     placeable.sort((a, b) => b.local.distance - a.local.distance);
 
     let drawn = 0;
-    if (floorReady) {
-      placeable.forEach(entry => {
-        const opacity = shared.ageOpacity(entry.target);
-        if (drawTarget(entry.target, entry.local, width, height, ratio, opacity)) {
-          drawn += 1;
-        }
-      });
-    }
+    placeable.forEach(entry => {
+      const opacity = shared.ageOpacity(entry.target);
+      if (drawTarget(entry.target, entry.local, width, height, ratio, opacity)) {
+        drawn += 1;
+      }
+    });
 
     if (count) {
       const parts = [`${rows.length} target${rows.length === 1 ? '' : 's'}`];

@@ -60,7 +60,7 @@ Target    { key, kind, name, samples[], estimate|null, lastSeen, live }
 4. **Height is optional.** A height is returned only when the samples really
    changed height, the readings pin it to two metres or better, and its mirror
    about the sample plane is clearly worse. Otherwise `z` is `null` and the
-   view draws that target on the floor with an "on floor" label.
+   view draws that target level with the camera, with its distance and spread.
 5. **Fusion is monotonic.** A worse candidate never replaces a better estimate.
    The estimate is cleared after a fixed silence period only.
 
@@ -89,8 +89,10 @@ Target    { key, kind, name, samples[], estimate|null, lastSeen, live }
   that was already taken, and readings taken a minute apart still fit together.
 - The height of the camera, the range of a target and its spread do not depend
   on north. Only the direction is turned, once, at the moment it is shown.
-- The AR view must always state one of: `Starting AR`, `No ARCore on this
-  phone`, `Move the phone to find the floor`, `Tracking lost`, or nothing.
+- The AR view must always state one of: `Starting AR tracking`, `No ARCore on
+  this phone`, `Tracking lost`, or nothing.
+- The AR view needs no floor and no horizon line. A device is placed by its
+  bearing and its distance from the phone, over the live camera picture.
 - `position` is metres east, north and up from the AR start, to about 1 cm. It
   is the only source of sample movement while AR runs.
 
@@ -119,7 +121,7 @@ app/src/main/assets/
     detector.js                  Detector view
     radar.js                     Radar view (top-down)
     map.js                       OSM map view
-    ar3d.js                      AR view: camera, floor map, target markers
+    ar3d.js                      AR view: camera picture, target markers
   styles.css  radar.css  detector.css  ar3d.css
   app.js                         boot only: wire the modules, no maths, no drawing
 ```
