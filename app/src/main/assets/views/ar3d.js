@@ -18,7 +18,11 @@
   const core = window.TricorderCore;
   const store = core.store;
 
-  const RENDER_INTERVAL_MS = 33;
+  // A draw costs a full clear, a projection of every target and a map plane.
+  // Ten draws a second keep up with the fastest reading, and a still phone
+  // costs one draw a second.
+  const RENDER_INTERVAL_MS = 100;
+  const STILL_DRAW_MS = 1000;
   const MIN_MARKER_PX = 7;
   const MAX_MARKER_PX = 90;
   const DOT_PX = 4;
@@ -55,6 +59,13 @@
   let running = false;
   let looping = false;
   let lastRender = 0;
+
+  // The view draws only when something new arrives: a reading, a target, or a
+  // second of time for the age labels.
+  let poseVersion = 0;
+  let drawnPoseVersion = -1;
+  let drawnTargets = null;
+  let drawnAt = 0;
 
   function finite(value) {
     if (value === null || value === undefined || value === '') return false;
@@ -443,7 +454,16 @@
     }
     if (now - lastRender >= RENDER_INTERVAL_MS) {
       lastRender = now;
-      render();
+      const rows = store && typeof store.visibleTargets === 'function' ? store.visibleTargets() : [];
+      const targets = rows.map(target => `${target.id || target.name}:${target.seenAt || 0}`).join(',');
+      const stale = now - drawnAt >= STILL_DRAW_MS;
+      // Nothing new since the last draw, and less than a second passed: skip.
+      if (poseVersion !== drawnPoseVersion || targets !== drawnTargets || stale) {
+        drawnPoseVersion = poseVersion;
+        drawnTargets = targets;
+        drawnAt = now;
+        render();
+      }
     }
     window.requestAnimationFrame(tick);
   }
@@ -526,6 +546,12 @@
 
   // ARCore started or stopped. The pose model is already set by the bridge;
   // this view only reacts.
+  // A new reading makes the view draw once more. Without ARCore, the compass
+  // and the phone matrix are the readings that move.
+  core.bridge.on('arPose', () => { poseVersion += 1; });
+  core.bridge.on('heading', () => { if (!arLive) poseVersion += 1; });
+  core.bridge.on('orientation', () => { if (!arLive) poseVersion += 1; });
+
   core.bridge.on('arSession', next => {
     arLive = next;
     document.body.classList.toggle('arCoreLive', next);

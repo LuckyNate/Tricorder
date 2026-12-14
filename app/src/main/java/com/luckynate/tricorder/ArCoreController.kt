@@ -38,6 +38,11 @@ private const val DIRECTION_STEP_DEGREES = 2f
 // The GPS course may set the world only while the camera is within 60 degrees of
 // the horizon. A steeper phone does not point the way you walk.
 private const val COURSE_MIN_HORIZONTAL = 0.5f
+// Ten poses a second reach the page, like every other reading.
+private const val POSE_INTERVAL_NANOS = 100_000_000L
+// A phone that does not move sends one pose a second, so the page is not kept
+// busy for nothing.
+private const val STILL_INTERVAL_NANOS = 1_000_000_000L
 
 class ArPosePayload(
     val matrix: FloatArray,
@@ -106,6 +111,10 @@ class ArCoreController(
     private var lastCalibrationOffset: Float? = null
     private var lastDirectionNanos = 0L
     private var lastSendNanos = 0L
+    private var lastTranslation: FloatArray? = null
+    private var lastRotation: FloatArray? = null
+    private var lastTurnSent = Float.NaN
+    private var lastFloorSent: Float? = null
 
     init {
         view.setEGLContextClientVersion(2)
@@ -150,6 +159,10 @@ class ArCoreController(
         lastCalibrationOffset = null
         lastDirectionNanos = 0L
         lastSendNanos = 0L
+        lastTranslation = null
+        lastRotation = null
+        lastTurnSent = Float.NaN
+        lastFloorSent = null
         updateErrorReported = false
         retryStart = false
         running = true
@@ -362,12 +375,19 @@ class ArCoreController(
         if (camera.trackingState != TrackingState.TRACKING) return
 
         val now = System.nanoTime()
-        if (now - lastSendNanos < 33_000_000L) return
-        lastSendNanos = now
-
         val pose = camera.displayOrientedPose
+        // The floor and the direction keep their own rate, so they run on every
+        // frame even when no reading is sent.
         updateFloor(frame)
         val offset = updateDirection(pose, now)
+
+        // Ten readings a second. A still phone sends one a second, so the page
+        // is not kept busy for nothing.
+        val moved = poseDiffers(pose, offset)
+        val wait = if (moved || lastSendNanos == 0L) POSE_INTERVAL_NANOS else STILL_INTERVAL_NANOS
+        if (now - lastSendNanos < wait) return
+        lastSendNanos = now
+        rememberPose(pose, offset)
 
         val intrinsics = try {
             camera.imageIntrinsics
@@ -403,6 +423,36 @@ class ArCoreController(
                 offset
             )
         )
+    }
+
+    // True when the camera moved, turned, or found or lost the floor since the
+    // last reading that was sent. One centimetre and a fifth of a degree are
+    // the smallest changes that matter to the view. The compare is against the
+    // last reading sent, not the last frame, so a slow move still arrives.
+    private fun poseDiffers(pose: Pose, turn: Float): Boolean {
+        val translation = pose.translation
+        val rotation = pose.rotationQuaternion
+        val previousTranslation = lastTranslation
+        val previousRotation = lastRotation
+
+        if (previousTranslation == null || previousRotation == null) return true
+        if (lastFloorSent != floorY) return true
+        if (abs(turn - lastTurnSent) > 0.2f) return true
+        for (index in 0..2) {
+            if (abs(translation[index] - previousTranslation[index]) > 0.01f) return true
+        }
+        for (index in 0..3) {
+            if (abs(rotation[index] - previousRotation[index]) > 0.002f) return true
+        }
+        return false
+    }
+
+    // Keeps the reading that was sent, for the next compare.
+    private fun rememberPose(pose: Pose, turn: Float) {
+        lastTranslation = pose.translation.copyOf()
+        lastRotation = pose.rotationQuaternion.copyOf()
+        lastTurnSent = turn
+        lastFloorSent = floorY
     }
 
     private fun updateFloor(frame: Frame) {
