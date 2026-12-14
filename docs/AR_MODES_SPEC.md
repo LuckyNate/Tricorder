@@ -93,6 +93,12 @@ Target    { key, kind, name, samples[], estimate|null, lastSeen, live }
   this phone`, `Tracking lost`, or nothing.
 - The AR view needs no floor and no horizon line. A device is placed by its
   bearing and its distance from the phone, over the live camera picture.
+- The direction stored with a reading is the way the phone is **pointed**: the
+  camera axis (`-Z`) while it is within a fifth of level, and the top of the
+  screen (`+Y`) when the phone lies flat and the camera points at the floor. A
+  vertical axis has no compass direction and reads as north, so it must never
+  decide where a device is drawn. The bearing and the camera direction come
+  from the same model, which is why a wrong north cannot move a marker.
 - `position` is metres east, north and up from the AR start, to about 1 cm. It
   is the only source of sample movement while AR runs.
 

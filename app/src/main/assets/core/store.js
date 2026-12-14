@@ -22,6 +22,9 @@
   const MAX_SAMPLES = 60;
   const SOLVE_INTERVAL_MS = 2000;
   const BEARING_INTERVAL_MS = 1000;
+  // A phone pointed at the floor or the ceiling has no direction across the
+  // room, so it gives no sweep sample. A fifth of level is the limit.
+  const POINTING_MIN_HORIZONTAL = 0.2;
   const RANGE_OPTIONS = [20, 50, 100, 500, 1000];
 
   const observer = {
@@ -80,6 +83,41 @@
     if (!origin || observer.latitude == null) return null;
     const point = geo.geoToEnu(origin.latitude, origin.longitude, observer.latitude, observer.longitude);
     return point ? { x: point.east, y: point.north } : null;
+  }
+
+  // The way the phone is pointed, against true north. The AR view draws with
+  // this same direction, so a sweep sample is binned by it.
+  //
+  // The camera looks along the back of the phone, and that is the direction the
+  // user aims. A phone held up to look through the camera has its top nearly
+  // straight up, and the compass reading of a straight-up axis has no
+  // direction at all: it comes out as north. The camera direction is used
+  // first for that reason.
+  //
+  // A phone held flat points its camera at the floor. The top of the screen is
+  // then level, and the way it points is the way the user faces.
+  //
+  // No level axis means no direction, never a guessed one.
+  function pointingBearing() {
+    const world = core.pose;
+    if (!world || typeof world.cameraBasis !== 'function') return null;
+    let basis = null;
+    try {
+      basis = world.cameraBasis();
+    } catch (_) {
+      return null;
+    }
+    if (!basis) return null;
+
+    const bearing = levelBearing(basis.forward);
+    if (bearing != null) return bearing;
+    return levelBearing(basis.up);
+  }
+
+  function levelBearing(direction) {
+    if (!direction || !finite(direction.x) || !finite(direction.z)) return null;
+    if (Math.hypot(direction.x, direction.z) < POINTING_MIN_HORIZONTAL) return null;
+    return geo.bearingFromEastNorth(direction.x, direction.z);
   }
 
   // How far the AR world is turned from true north, in degrees east. Zero when
@@ -178,8 +216,10 @@
     target.distance = distance;
     target.sigma = distance == null ? null : solve.sigmaFor(distance);
 
-    // Aiming tool: every reading adds a strength sample at the heading held.
-    solve.addSweepSample(target, observer.heading, target.rssi);
+    // Aiming tool: every reading adds a strength sample at the direction the
+    // phone was pointed. No direction means no sample, never a guessed one.
+    const pointed = pointingBearing();
+    if (pointed != null) solve.addSweepSample(target, pointed, target.rssi);
     if (now - target.lastBearingAt > BEARING_INTERVAL_MS) {
       target.lastBearingAt = now;
       target.bearing = solve.solveBearing(target);
