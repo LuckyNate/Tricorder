@@ -91,8 +91,16 @@ class ArCoreController(
     private var session: Session? = null
     private var background: ArBackgroundRenderer? = null
     private var running = false
+    // True while the page wants AR. A start that did not finish, because AR
+    // support was still installing or the camera permission was not given yet,
+    // gets another try when the app comes back.
+    private var wanted = false
+    // True only when a start stopped for AR support or the camera permission,
+    // the two cases that a return to the app can fix.
+    private var retryStart = false
     private var installRequested = false
     private var trackingSent = false
+    private var updateErrorReported = false
     private var floorY: Float? = null
     private var yawOffsetDegrees: Float? = null
     private var lastCalibrationOffset: Float? = null
@@ -110,8 +118,10 @@ class ArCoreController(
 
     fun start() {
         if (running) return
-        if (activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+        wanted = true
+        if (!cameraGranted()) {
             failStart("Camera permission is needed for AR")
+            retryStart = true
             return
         }
 
@@ -119,6 +129,7 @@ class ArCoreController(
             when (ArCoreApk.getInstance().requestInstall(activity, !installRequested)) {
                 ArCoreApk.InstallStatus.INSTALL_REQUESTED -> {
                     installRequested = true
+                    retryStart = true
                     onStatus("Installing AR support")
                     return
                 }
@@ -134,14 +145,16 @@ class ArCoreController(
 
         if (!ensureSession()) return
 
-        view.visibility = View.VISIBLE
-        view.onResume()
-        running = true
         floorY = null
         yawOffsetDegrees = null
         lastCalibrationOffset = null
         lastDirectionNanos = 0L
         lastSendNanos = 0L
+        updateErrorReported = false
+        retryStart = false
+        running = true
+        view.visibility = View.VISIBLE
+        view.onResume()
 
         // Tell the page that ARCore is running now, not when tracking starts.
         // The page then stops its own camera and shows the AR picture. Before
@@ -156,14 +169,22 @@ class ArCoreController(
     // Tell the page that AR is not running, so it can show its own camera view
     // instead of waiting.
     private fun failStart(message: String) {
+        retryStart = false
         onStatus(message)
         onTrackingChanged(false)
     }
 
     fun stop() {
+        wanted = false
+        retryStart = false
         running = false
+        // The picture stops first, so it cannot ask a closed session for a frame.
         view.onPause()
         view.visibility = View.GONE
+        try {
+            session?.pause()
+        } catch (_: Exception) {
+        }
         try {
             session?.close()
         } catch (_: Exception) {
@@ -179,41 +200,86 @@ class ArCoreController(
     }
 
     fun onResume() {
-        if (running) view.onResume()
+        if (!running) {
+            // A start that stopped for the AR install or the camera permission
+            // is tried again now. This is harmless when AR is not wanted.
+            if (wanted && retryStart && cameraGranted()) start()
+            return
+        }
+        try {
+            session?.resume()
+        } catch (error: CameraNotAvailableException) {
+            view.onPause()
+            failStart("AR camera is not available")
+            return
+        } catch (_: Exception) {
+        }
+        view.onResume()
     }
 
     fun onPause() {
-        if (running) view.onPause()
+        if (!running) return
+        // The picture stops first, so it cannot ask a paused session for a frame.
+        view.onPause()
+        try {
+            session?.pause()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cameraGranted(): Boolean {
+        return activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun ensureSession(): Boolean {
         if (session != null) return true
+        var created: Session? = null
         return try {
-            val created = Session(activity)
-            val config = Config(created).apply {
+            val fresh = Session(activity)
+            created = fresh
+            val config = Config(fresh).apply {
                 planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
                 lightEstimationMode = Config.LightEstimationMode.DISABLED
                 focusMode = Config.FocusMode.AUTO
                 updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
             }
-            created.configure(config)
-            session = created
+            fresh.configure(config)
+            // ARCore sends no frames until this call. A session that is set up
+            // but not started stays paused, so tracking never begins.
+            fresh.resume()
+            session = fresh
             true
         } catch (error: UnavailableArcoreNotInstalledException) {
+            closeQuietly(created)
             failStart("AR support is not installed")
             false
         } catch (error: UnavailableDeviceNotCompatibleException) {
+            closeQuietly(created)
             failStart("This phone does not support AR")
             false
         } catch (error: UnavailableApkTooOldException) {
+            closeQuietly(created)
             failStart("AR support needs an update")
             false
         } catch (error: UnavailableSdkTooOldException) {
+            closeQuietly(created)
             failStart("AR support needs a newer Android")
             false
+        } catch (error: CameraNotAvailableException) {
+            closeQuietly(created)
+            failStart("AR camera is not available")
+            false
         } catch (error: Exception) {
+            closeQuietly(created)
             failStart("AR session failed: ${error.message}")
             false
+        }
+    }
+
+    private fun closeQuietly(target: Session?) {
+        try {
+            target?.close()
+        } catch (_: Exception) {
         }
     }
 
@@ -253,6 +319,9 @@ class ArCoreController(
         val frame: Frame = try {
             current.update()
         } catch (error: CameraNotAvailableException) {
+            // A pause of the app stops the picture first, so a late frame is not
+            // a fault of the session.
+            if (!running) return
             try {
                 current.close()
             } catch (_: Exception) {
@@ -260,12 +329,21 @@ class ArCoreController(
             session = null
             failStart("AR camera is not available")
             return
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            // Say why once. A hidden frame fault leaves the view waiting for a
+            // picture that never comes.
+            reportUpdateError(error)
             return
         }
 
         renderer.draw(frame)
         publishPose(frame)
+    }
+
+    private fun reportUpdateError(error: Exception) {
+        if (updateErrorReported) return
+        updateErrorReported = true
+        onStatus("AR frame failed: ${error.message}")
     }
 
     private fun publishPose(frame: Frame) {
