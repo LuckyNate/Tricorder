@@ -23,6 +23,16 @@ class ArBackgroundRenderer {
 
     private val quadCoords = FloatArray(4 * 3)
     private val quadTexCoords = FloatArray(4 * 2)
+    // The same four corners as flat 2D points. ARCore's coordinate transform
+    // counts one point every two floats, so the size of this array must be
+    // twice the number of corners. The vertex buffer keeps three floats per
+    // corner and cannot be given to that call.
+    private val quadScreenCoords = floatArrayOf(
+        -1.0f, -1.0f,
+        1.0f, -1.0f,
+        -1.0f, 1.0f,
+        1.0f, 1.0f
+    )
     private var quadCoordsBuffer: FloatBuffer? = null
     private var quadTexCoordsBuffer: FloatBuffer? = null
 
@@ -103,10 +113,14 @@ class ArBackgroundRenderer {
         if (frame.hasDisplayGeometryChanged()) {
             frame.transformCoordinates2d(
                 Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
-                coords,
+                quadScreenCoords,
                 Coordinates2d.TEXTURE_NORMALIZED,
-                texCoords
+                quadTexCoords
             )
+            // The texture corners are new, so the buffer takes them again.
+            texCoords.position(0)
+            texCoords.put(quadTexCoords)
+            texCoords.position(0)
         }
 
         if (frame.timestamp == 0L) return

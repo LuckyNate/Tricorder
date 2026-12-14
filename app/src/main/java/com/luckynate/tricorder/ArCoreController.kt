@@ -336,8 +336,18 @@ class ArCoreController(
             return
         }
 
-        renderer.draw(frame)
-        publishPose(frame)
+        // A fault in the picture or in the reading must not stop the app. The
+        // page shows the reason in the status line instead.
+        try {
+            renderer.draw(frame)
+        } catch (error: Exception) {
+            reportUpdateError(error)
+        }
+        try {
+            publishPose(frame)
+        } catch (error: Exception) {
+            reportUpdateError(error)
+        }
     }
 
     private fun reportUpdateError(error: Exception) {
