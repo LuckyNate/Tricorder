@@ -25,7 +25,7 @@
   // A phone pointed at the floor or the ceiling has no direction across the
   // room, so it gives no sweep sample. A fifth of level is the limit.
   const POINTING_MIN_HORIZONTAL = 0.2;
-  const RANGE_OPTIONS = [20, 50, 100, 500, 1000];
+  const RANGE_OPTIONS = [5, 10, 25, 50, 100];
 
   const observer = {
     latitude: null,
@@ -44,7 +44,7 @@
   let arAnchor = null;
 
   const targets = new Map();
-  const settings = { range: 20, layers: { wifi: true, bt: true } };
+  const settings = { range: 25, layers: { wifi: true, bt: true } };
   const listeners = new Set();
 
   function notify() {

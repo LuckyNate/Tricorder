@@ -44,8 +44,8 @@ The local HTML/CSS/JavaScript layer owns:
 
 The phone is the observer and radar center, not a target location.
 
-- Range options are 20 m, 50 m, 100 m, 500 m and 1 km radius.
-- Default range is 20 m.
+- Range options are 5 m, 10 m, 25 m, 50 m and 100 m radius.
+- Default range is 25 m.
 - Phone heading rotates the map beneath the observer so forward remains up.
 - World targets remain fixed in world coordinates as the view rotates.
 - Target position is represented as a distribution/uncertainty region until evidence supports a tighter estimate.

@@ -27,8 +27,8 @@ Current discovery also includes Wi-Fi Direct peers, media routes, mDNS services,
 
 The default 2D view is a custom OpenStreetMap tile radar centered on the phone.
 
-- Range options: **20 m, 50 m, 100 m, 500 m, 1 km radius**.
-- Default range: **20 m radius**.
+- Range options: **5 m, 10 m, 25 m, 50 m, 100 m radius**.
+- Default range: **25 m radius**.
 - The phone remains the observer/map center, not a detected target.
 - The map rotates under the phone using current heading so forward stays up.
 - Sensor layers can be toggled independently from the generated sensor-control key.

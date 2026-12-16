@@ -163,7 +163,7 @@
     rangeRow.style.display = 'flex';
     rangeRow.style.gap = '4px';
     store.RANGE_OPTIONS.forEach(meters => {
-      const button = dom.el('button', '', meters >= 1000 ? '1 km' : String(meters));
+      const button = dom.el('button', '', String(meters));
       button.type = 'button';
       button.addEventListener('click', () => {
         store.setRange(meters);
